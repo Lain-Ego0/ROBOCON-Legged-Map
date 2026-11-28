@@ -7,7 +7,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ASSETS = HERE / "assets"
 SCENE = ASSETS / "scene.xml"
-POLICY = ASSETS / "sdog_mixed_moe_cts_100k.pt"
+POLICY = ASSETS / "sdog_supermimic_flat.onnx"
 WEB = HERE / "web"
 
 HOST = "127.0.0.1"

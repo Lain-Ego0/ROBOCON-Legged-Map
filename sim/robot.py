@@ -1,4 +1,10 @@
-"""S-Dog TorchScript policy, observation assembly, and PD actuation."""
+"""S-Dog SuperMimic flat policy, observation assembly, and PD actuation.
+
+The checkpoint is the ONNX export of a blind velocity-tracking actor trained
+with the SuperMimic recipe: 47 observation terms per frame, five-frame history,
+mixture-of-experts history encoder.  Observation layout, command frame and
+action scaling follow the training task configuration.
+"""
 from __future__ import annotations
 
 import math
@@ -6,7 +12,6 @@ from pathlib import Path
 from typing import Callable
 
 import numpy as np
-import torch
 
 JOINT_NAMES = [
     "FL_hip_joint", "FL_thigh_joint", "FL_calf_joint",
@@ -15,15 +20,24 @@ JOINT_NAMES = [
     "RR_hip_joint", "RR_thigh_joint", "RR_calf_joint",
 ]
 STAND = np.array([-0.1, -0.9, 1.8, 0.1, 0.9, -1.8, 0.1, -0.9, 1.8, -0.1, 0.9, -1.8], dtype=np.float32)
-ACTION_SCALE = 0.25
-OBS_COMMAND_SCALE = np.array([0.5, 1.0, 1.0], dtype=np.float32)
-ANGULAR_SCALE = 0.25
-JOINT_VEL_SCALE = 0.05
+# Training action scales: 0.25 rad for hips, 0.5 rad for thighs and calves.
+JOINT_ACTION_SCALE = np.array([0.25, 0.5, 0.5] * 4, dtype=np.float32)
 KP = 25.0
 KD = 0.5
+EFFORT_LIMIT = 17.0
+FULL_TORQUE_SPEED = 20.944
+MAX_JOINT_SPEED = 42.935
 CONTROL_DT = 0.02
 SIM_DT = 0.002
 DECIMATION = 10
+
+# Blind observation layout: angular velocity, projected gravity, joint offset,
+# joint velocity, previous action, velocity command, gait phase.
+HISTORY_LENGTH = 5
+OBS_DIM = 47
+GAIT_PERIOD = 0.6
+GAIT_STEPS = int(round(GAIT_PERIOD / CONTROL_DT))
+MOVING_COMMAND_THRESHOLD = 0.1
 
 
 def quat_to_yaw(q: np.ndarray) -> float:
@@ -60,22 +74,24 @@ def pd_control(target: np.ndarray, position: np.ndarray, velocity: np.ndarray) -
     """Position PD with the RS02 torque-speed envelope used by sim2sim."""
     effort = KP * (target - position) - KD * velocity
     same_direction = velocity * effort > 0.0
-    maximum = np.where(same_direction, 17.0, 17.0)
-    ramp = maximum * (1.0 - (np.abs(velocity) - 20.944) / (42.935 - 20.944))
-    maximum = np.where(np.abs(velocity) < 20.944, maximum, np.maximum(ramp, 0.0))
+    maximum = np.where(same_direction, EFFORT_LIMIT, EFFORT_LIMIT)
+    ramp = maximum * (1.0 - (np.abs(velocity) - FULL_TORQUE_SPEED) / (MAX_JOINT_SPEED - FULL_TORQUE_SPEED))
+    maximum = np.where(np.abs(velocity) < FULL_TORQUE_SPEED, maximum, np.maximum(ramp, 0.0))
     return np.clip(effort, -maximum, maximum)
 
 
 class SdogPolicy:
-    """Thin sim2sim driver for the bundled 100K mixed-terrain student policy."""
+    """Sim2sim driver for the bundled SuperMimic flat-terrain velocity policy."""
 
     def __init__(self, model, data, policy_path: Path):
         import mujoco
+        import onnxruntime as ort
 
         self.mujoco = mujoco
         self.model = model
         self.data = data
-        self.policy = torch.jit.load(str(policy_path), map_location="cpu").eval()
+        self.session = ort.InferenceSession(str(policy_path), providers=["CPUExecutionProvider"])
+        self.input_name = self.session.get_inputs()[0].name
         self.root_joint = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, "root")
         self.qpos_adr = int(model.jnt_qposadr[self.root_joint])
         self.dof_adr = int(model.jnt_dofadr[self.root_joint])
@@ -94,8 +110,8 @@ class SdogPolicy:
         self.qpos_ids = np.asarray([model.jnt_qposadr[j] for j in self.joint_ids], dtype=np.int32)
         self.qvel_ids = np.asarray([model.jnt_dofadr[j] for j in self.joint_ids], dtype=np.int32)
         self.action = np.zeros(12, dtype=np.float32)
-        self.obs = np.zeros(45, dtype=np.float32)
-        self.obs_tensor = torch.zeros((1, 45), dtype=torch.float32)
+        self.history: np.ndarray | None = None
+        self.step_index = 0
         self.belly_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "base_link")
         self.default = STAND.copy()
         self._last_yaw = None
@@ -111,11 +127,26 @@ class SdogPolicy:
         ]
         data.qpos[self.qpos_ids] = self.default
         self.action[:] = 0.0
-        self.obs[:] = 0.0
+        self.history = None
+        self.step_index = 0
         self._last_yaw = None
-        if hasattr(self.policy, "reset"):
-            self.policy.reset()
         self.mujoco.mj_forward(self.model, data)
+
+    def observe(self, command: np.ndarray) -> np.ndarray:
+        """Current blind frame; the gait clock advances once per control step."""
+        data = self.data
+        observation = np.zeros(OBS_DIM, dtype=np.float32)
+        observation[0:3] = data.qvel[self.dof_adr + 3:self.dof_adr + 6]
+        observation[3:6] = projected_gravity(data.qpos[self.qpos_adr + 3:self.qpos_adr + 7])
+        observation[6:18] = data.qpos[self.qpos_ids] - self.default
+        observation[18:30] = data.qvel[self.qvel_ids]
+        observation[30:42] = self.action
+        observation[42:45] = command
+        phase = 2.0 * math.pi * (self.step_index % GAIT_STEPS) / GAIT_STEPS
+        moving = float(np.linalg.norm(command[:2]) + abs(float(command[2])) > MOVING_COMMAND_THRESHOLD)
+        observation[45] = math.sin(phase) * moving
+        observation[46] = math.cos(phase) * moving
+        return observation
 
     def infer_step(
         self,
@@ -124,19 +155,18 @@ class SdogPolicy:
         post_step: Callable[[], None] | None = None,
     ) -> None:
         data = self.data
-        self.obs[0:3] = data.qvel[self.dof_adr + 3:self.dof_adr + 6] * ANGULAR_SCALE
-        self.obs[3:6] = projected_gravity(data.qpos[self.qpos_adr + 3:self.qpos_adr + 7])
-        self.obs[6:9] = np.asarray(command, dtype=np.float32) * OBS_COMMAND_SCALE
-        self.obs[9:21] = data.qpos[self.qpos_ids] - self.default
-        self.obs[21:33] = data.qvel[self.qvel_ids] * JOINT_VEL_SCALE
-        self.obs[33:45] = self.action
-        self.obs_tensor[0].copy_(torch.from_numpy(self.obs))
-        with torch.inference_mode():
-            self.action = self.policy(self.obs_tensor).cpu().numpy().reshape(-1).astype(np.float32)
-        if self.action.shape != (12,) or not np.all(np.isfinite(self.action)):
+        command = np.asarray(command, dtype=np.float32)
+        observation = self.observe(command)
+        if self.history is None:
+            self.history = np.tile(observation, (HISTORY_LENGTH, 1))
+        else:
+            self.history = np.concatenate((self.history[1:], observation[None]), axis=0)
+        outputs = self.session.run(None, {self.input_name: self.history.reshape(1, -1)})
+        action = np.asarray(outputs[0], dtype=np.float32).reshape(-1)
+        if action.shape != (12,) or not np.all(np.isfinite(action)):
             raise RuntimeError("policy returned an invalid action")
-        self.action = np.clip(self.action, -100.0, 100.0)
-        target = self.default + ACTION_SCALE * self.action
+        self.action = action
+        target = self.default + JOINT_ACTION_SCALE * self.action
         for _ in range(DECIMATION):
             if pre_step is not None:
                 pre_step()
@@ -145,6 +175,7 @@ class SdogPolicy:
             self.mujoco.mj_step(self.model, data)
             if post_step is not None:
                 post_step()
+        self.step_index += 1
 
     def pose(self) -> tuple[np.ndarray, np.ndarray, float]:
         data = self.data
@@ -170,7 +201,7 @@ class SdogPolicy:
             return 0.0
         dyaw = (yaw - self._last_yaw + math.pi) % (2 * math.pi) - math.pi
         self._last_yaw = yaw
-        return float(dyaw / 0.02)
+        return float(dyaw / CONTROL_DT)
 
     def fallen(self) -> bool:
         pos, quat, _ = self.pose()

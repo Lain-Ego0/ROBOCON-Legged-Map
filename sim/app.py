@@ -292,7 +292,7 @@ class Simulator(threading.Thread):
             "camera": CAMERA_PRESETS,
             "bounds": [-7.35, 14.35, -3.15, 3.15],
             "mission_seconds": MISSION_SECONDS,
-            "policy": "sdog_mixed_moe_cts_100k.pt · 45 obs · 10-frame history",
+            "policy": "sdog_supermimic_flat.onnx · 47 obs · 5-frame history",
             "lidar3d": {
                 "profile": LIDAR3D_PROFILE,
                 "channels": LIDAR3D_CHANNELS,

@@ -2,7 +2,7 @@
 
 ![仿真界面](sim/docs/dashboard.png)
 
-这是一个 ROBOCON 2027 场地仿真器。物理与策略推理运行在 Python/MuJoCo 中，画面由浏览器里的 **MuJoCo WASM + Three.js** 渲染：服务端只发送 `qpos` 位姿包（含两条机械臂的关节角，每帧约 0.5 kB），浏览器用同一份编译后的 MJB 做前向运动学并完成 PBR 渲染。项目加载 S-Dog 混合地形策略，提供任务赛物资搬运、障碍赛检查点航线和手动驾驶三种模式。自主导航使用 GLIM 3D LiDAR/IMU 后端；物资搬运、路径规划和规则计分由 Python 仿真程序处理。
+这是一个 ROBOCON 2027 场地仿真器。物理与策略推理运行在 Python/MuJoCo 中，画面由浏览器里的 **MuJoCo WASM + Three.js** 渲染：服务端只发送 `qpos` 位姿包（含两条机械臂的关节角，每帧约 0.5 kB），浏览器用同一份编译后的 MJB 做前向运动学并完成 PBR 渲染。项目加载 S-Dog SuperMimic 平地盲速度跟踪策略（`sim/assets/sdog_supermimic_flat.onnx`，47 维观测 × 5 帧历史），提供任务赛物资搬运、障碍赛检查点航线和手动驾驶三种模式。自主导航使用 GLIM 3D LiDAR/IMU 后端；物资搬运、路径规划和规则计分由 Python 仿真程序处理。
 
 ## 启动
 
@@ -69,6 +69,13 @@ python -m compileall -q sim slam3d
 node --check sim/web/app.js
 node --check sim/web/viewer.js
 git diff --check
+```
+
+任务赛全程录制（服务端 EGL 离屏渲染，1080p）：
+
+```bash
+MUJOCO_GL=egl ./scripts/with_project_env.sh python scripts/record_mission.py \
+  --out build/recordings/mission_1080p.mp4
 ```
 
 GLIM CPU 动态库检查、MuJoCo 传感器回放和完整运行记录见[复现说明](sim/docs/reproduction.md)。回放脚本会加速仿真，不应用它单独判断实时吞吐能力。
