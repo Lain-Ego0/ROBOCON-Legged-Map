@@ -3,3 +3,13 @@ __pycache__/
 .venv/
 *.log
 /build/
+
+# Generated compact MuJoCo model for the browser renderer.
+/sim/assets/scene.mjb
+/sim/assets/scene.mjb.gz
+
+# Vendored browser modules; run scripts/vendor_web_assets.sh after checkout.
+/sim/web/vendor/
+
+# MuJoCo runtime warning log.
+MUJOCO_LOG.TXT

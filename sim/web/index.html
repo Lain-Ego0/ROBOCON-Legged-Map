@@ -15,7 +15,7 @@
       </div>
       <div class="brand-copy">
         <div class="brand-line"><span class="brand-cn">足式机器人挑战赛</span><span class="brand-en">ROBOCON 2027</span></div>
-        <div class="brand-sub">S-DOG × MUJOCO · GLIM RANGE–INERTIAL LOCALIZATION · DECISION-TREE LOGISTICS</div>
+        <div class="brand-sub">S-DOG × MUJOCO WASM / THREE.JS · DUAL SUCTION-CUP ARMS · GLIM RANGE–INERTIAL LOCALIZATION</div>
       </div>
     </div>
     <div class="head-stats">
@@ -57,13 +57,19 @@
       <section class="card">
         <div class="card-head"><h2>物资分类</h2><span class="tag">CARGO</span></div>
         <div class="legend" id="legend"></div>
-        <p class="hint">侧面接触即视为取物 · 一次最多 2 个 · 同类叠放 150 分</p>
+        <p class="hint">双吸盘吸取 · 四关节驱动机械臂 · 200 mm 瓦楞纸箱 ≤ 0.3 kg · 箱体带碰撞</p>
       </section>
     </aside>
 
     <section class="stage-wrap">
       <div class="stage" id="stage">
-        <img id="stream" src="/stream.mjpg" alt="MuJoCo live view"/>
+        <div id="viewport" class="viewport" aria-label="MuJoCo WASM + Three.js 3D viewport"></div>
+        <div class="viewport-loading" id="viewerLoading">
+          <div class="vload-spinner"></div>
+          <b>加载 MuJoCo WASM + Three.js</b>
+          <span id="viewerStage">正在准备渲染器…</span>
+          <i id="viewerBadge">WASM 场景</i>
+        </div>
         <div class="stage-vignette"></div>
 
         <div class="cam-presets">
@@ -76,7 +82,7 @@
         <div class="hud hud-loc">
           <div class="hud-row"><span class="dot" id="locDot"></span><b id="hudLoc">TRACKING</b><em id="hudLocHz">10 Hz</em></div>
           <div class="mini-metrics">
-            <div><span>位置误差</span><b id="hudErr">--</b></div>
+            <div><span>对齐误差</span><b id="hudErr">--</b></div>
             <div><span>已处理扫描</span><b id="hudInlier">--</b></div>
             <div><span>队列丢帧</span><b id="hudRmse">--</b></div>
           </div>
@@ -98,7 +104,7 @@
             <div class="tel"><span>基座高度</span><b id="valZ">0.00</b><em>m</em></div>
             <div class="tel"><span>累计里程</span><b id="valDist">0.0</b><em>m</em></div>
           </div>
-          <div class="stream-status"><i id="streamDot"></i><span id="streamText">LIVE MUJOCO</span></div>
+          <div class="stream-status"><i id="streamDot"></i><span id="streamText">MUJOCO WASM · THREE.JS</span></div>
         </div>
 
         <div class="manual-pad" id="manualPad">
@@ -110,7 +116,7 @@
         <div class="toast" id="toast"></div>
       </div>
       <div class="stage-foot">
-        <span id="policyInfo">S-DOG MIXED-TERRAIN STUDENT · 45-DIM OBS · 10-FRAME HISTORY</span>
+        <span id="policyInfo">S-DOG STUDENT · 45-DIM OBS · ACTUATED SUCTION-CUP MANIPULATION</span>
         <span id="simFps">SIM -- Hz</span>
       </div>
     </section>
@@ -155,6 +161,15 @@
     </aside>
   </main>
 </div>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/static/vendor/three/three.module.js",
+    "@mujoco/mujoco": "/static/vendor/mujoco/mujoco.js"
+  }
+}
+</script>
+<script type="module" src="/static/viewer.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

@@ -74,17 +74,32 @@ MISSION_SECONDS = 180.0
 CARRY_LIMIT = 2
 ROBOT_RADIUS = 0.30
 
-# Simplified two-arm workspace, expressed in the robot body frame. The box
-# centre must sit beside the middle section of a free flank to be grasped.
-ARM_REACH_LONGITUDINAL = 0.16
-ARM_REACH_SIDE_MIN = 0.23
-ARM_REACH_SIDE_MAX = 0.52
-ARM_REACH_BOX_Z_MIN = 0.04
-ARM_REACH_BOX_Z_MAX = 0.24
-ARM_GRIP_LONGITUDINAL_OFFSET = 0.0
-ARM_GRIP_SIDE_OFFSET = 0.34
-ARM_GRIP_HEIGHT_OFFSET = -0.02
-ARM_CARRY_MIN_HEIGHT = 0.18
+# Rule book (V2.0, section 3.2): each cargo box is a 200 mm cube made of
+# corrugated cardboard with a mass of **no more than 0.3 kg**.  The
+# simulator uses the upper bound so contact and stack behaviour is
+# conservative.  Boxes collide with the robot, the field, the walls and each
+# other; they are only made non-colliding while a gripper holds them.
+CARGO_MASS = 0.30
+CARGO_HALF_SIZE = 0.10
+
+# Two joint-driven arms with suction cups.  Every joint is a single-axis
+# hinge with a position actuator; the root of each arm is rigidly attached to
+# base_link.  Coordinates are in the base_link frame (+x forward, +y left,
+# +z up).  A 4-DoF chain (yaw + 3 pitches) lets the cup reach a 3-D point while
+# keeping the suction face vertical.
+ARM_LINK_UPPER = 0.32
+ARM_LINK_FORE = 0.30
+ARM_SHOULDER = (0.05, 0.12, 0.08)        # x, |y| (mirrored per side), z
+ARM_CUP_OFFSET = 0.18                   # wrist frame origin -> suction face
+ARM_READY_JOINTS = (0.00, -1.10, 1.40)  # yaw, shoulder, elbow (wrist = -(sum))
+ARM_JOINT_RATE = 4.0                     # rad/s target slew
+ARM_CARRY_BOX = (0.02, 0.30, 0.30)       # body-frame box centre while carried
+ARM_PICK_STAND_OFFSET = 0.42             # box is 0.42 m ahead of the base
+ARM_PICK_SIDE_OFFSET = 0.28              # box is 0.28 m to the arm flank
+ARM_PLACE_STAND_OFFSET = 0.46
+ARM_PLACE_SIDE_OFFSET = 0.28
+ARM_REACH_TOLERANCE = 0.03
+ARM_HOVER_HEIGHT = 0.16
 
 # Policy command envelope (m/s, m/s, rad/s).
 CMD_LIMITS = (1.15, 0.55, 1.20)

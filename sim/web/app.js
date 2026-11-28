@@ -28,6 +28,7 @@
   let layoutEditing = false;
   let layoutConfirmed = false;
   let layoutDrag = null;
+  let viewerErrorShown = false;
 
   const modeButtons = [];
   const treeNodes = new Map();
@@ -328,39 +329,13 @@
       b.addEventListener("pointerdown", down);
       ["pointerup", "pointercancel", "pointerleave"].forEach((ev) => b.addEventListener(ev, up));
     });
-    // Camera orbit drag.
-    const stage = $("#stage");
-    stage.addEventListener("pointerdown", (e) => {
-      if (e.button !== 1 || e.target.closest("button")) return;
-      e.preventDefault();
-      dragging = { x: e.clientX, y: e.clientY, moved: 0 };
-      stage.setPointerCapture(e.pointerId);
-    });
-    stage.addEventListener("pointermove", (e) => {
-      if (!dragging) return;
-      const dx = e.clientX - dragging.x, dy = e.clientY - dragging.y;
-      dragging.x = e.clientX; dragging.y = e.clientY;
-      dragging.moved += Math.abs(dx) + Math.abs(dy);
-      if (dragging.moved > 4) {
-        if (cameraMode !== "orbit") setCamera("orbit", true);
-        post("/api/camera", { mode: "orbit_delta", dazimuth: -dx * 0.28, delevation: -dy * 0.22 });
-      }
-    });
-    const stopDrag = () => { dragging = null; };
-    stage.addEventListener("pointerup", stopDrag);
-    stage.addEventListener("pointercancel", stopDrag);
-    stage.addEventListener("wheel", (e) => {
-      if (e.target.closest("button")) return;
-      e.preventDefault();
-      if (cameraMode !== "orbit") setCamera("orbit", true);
-      post("/api/camera", { mode: "orbit_delta", ddistance: e.deltaY * 0.006 });
-    }, { passive: false });
+    // Camera orbit drag is owned by the Three.js viewport module.
   }
 
   function setCamera(id, silent = false) {
     cameraMode = id;
     $$(".cam").forEach((b) => b.classList.toggle("active", b.dataset.cam === id));
-    if (!silent) post("/api/camera", { mode: id });
+    if (window.RoboconViewer && window.RoboconViewer.ready) window.RoboconViewer.setCamera(id);
   }
 
   function resizeCanvas() {
@@ -417,7 +392,7 @@
     $("#btnPause").textContent = state.paused ? "继续" : "暂停";
     $("#score").textContent = `${sc.total ?? 0}`;
     $("#carry").textContent = `${state.stats?.carried ?? 0} / 2`;
-    $("#carrySub").textContent = (state.stats?.carried ?? 0) === 0 ? "空载" : "侧面夹持";
+    $("#carrySub").textContent = (state.stats?.carried ?? 0) === 0 ? "空载" : "双吸盘";
     const locEl = $("#locState");
     const glim = loc.glim_status || {};
     const hasGlimPose = Boolean(glim.ready && loc.glim_valid && loc.glim_pose);
@@ -480,13 +455,19 @@
     $("#kvLatency").textContent = loc.glim_latency_ms == null ? "--" : `${loc.glim_latency_ms.toFixed(0)} ms`;
     // Logs
     renderLogs(d.logs || []);
-    // stream status
-    $("#streamDot").classList.toggle("on", !state.error);
-    $("#streamText").textContent = state.error ? "SIM ERROR" : "LIVE MUJOCO";
-    $("#simFps").textContent = `SIM ${(simRate * 50).toFixed(0)} Hz · ${state.paused ? "PAUSED" : "RUNNING"}`;
+    // Renderer status: the image stream is replaced by the WebAssembly viewport.
+    const vr = window.RoboconViewer;
+    const rendererOk = !!vr?.ready;
+    $("#streamDot").classList.toggle("on", rendererOk && !state.error);
+    if (state.error) $("#streamText").textContent = "SIM ERROR";
+    else if (vr?.error) $("#streamText").textContent = "VIEWER ERROR";
+    else if (!rendererOk) $("#streamText").textContent = "WASM LOADING";
+    else $("#streamText").textContent = "MUJOCO WASM · THREE.JS";
+    const vfps = vr?.ready ? Math.round(vr.fps || 0) : 0;
+    $("#simFps").textContent = `SIM ${(simRate * 50).toFixed(0)} Hz · VIEW ${vfps} FPS · ${state.paused ? "PAUSED" : "RUNNING"}`;
     $("#policyInfo").textContent = config.policy || "S-DOG POLICY";
     if (state.error) toast("仿真错误: " + state.error, "warn");
-    if (state.render_error) toast("渲染错误: " + state.render_error, "warn");
+    if (vr?.error && !viewerErrorShown) { viewerErrorShown = true; toast("渲染器: " + vr.error, "warn"); }
     // history for scan chart
     errorHistory.push(loc.glim_error ?? 0); inlierHistory.push(glim.ready ? 1 : 0);
     if (errorHistory.length > 140) { errorHistory.shift(); inlierHistory.shift(); }

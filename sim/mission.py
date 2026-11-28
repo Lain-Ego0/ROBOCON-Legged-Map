@@ -7,9 +7,11 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .config import (
-    CARRY_LIMIT, CATEGORIES, CATEGORY_ZH, HOME, MISSION_SECONDS,
-    PENALTY_WRONG_ZONE, SCORE_BAR, SCORE_HOME_FULL, SCORE_HOME_PARTIAL,
-    SCORE_STACK, SCORE_STORAGE, START_LOGISTICS, TREE,
+    ARM_PICK_SIDE_OFFSET, ARM_PICK_STAND_OFFSET, ARM_PLACE_SIDE_OFFSET,
+    ARM_PLACE_STAND_OFFSET, ARM_REACH_TOLERANCE, CARRY_LIMIT, CATEGORIES,
+    CATEGORY_ZH, HOME, MISSION_SECONDS, PENALTY_WRONG_ZONE, SCORE_BAR,
+    SCORE_HOME_FULL, SCORE_HOME_PARTIAL, SCORE_STACK, SCORE_STORAGE,
+    START_LOGISTICS, TREE,
 )
 from .planning import OccupancyGrid, PathFollower, PathPlan
 
@@ -100,43 +102,60 @@ class TaskState:
 
 
 class PickTask:
+    """Approach a box, let one virtual arm reach it, grip and lift it high."""
+
     def __init__(self, mission, cargo_id: int):
         self.m = mission
         self.cargo = mission.cargo.cargo[cargo_id]
-        self.t = TaskState("pick", target=cargo_id, timeout=22.0)
+        self.t = TaskState("pick", target=cargo_id, timeout=26.0)
         self.follower = PathFollower()
-        self.retry_side = 0
-        self.sweep_elapsed = 0.0
         self.phase_elapsed = 0.0
-        self.plan_timer = 0.0
         self.replans = 0
+        self.side = 1
+        self.box_center = None
         self._dbg_t = -10.0
-        self._initial_side()
-
-    def _initial_side(self):
-        p = self.m.cargo.position(self.cargo)
-        # Put the box on the field-centre side so the robot is not pinned to a wall.
-        self.t.side = -1 if p[1] <= 0.0 else 1
         self._compute_approach()
 
+    # --------------------------------------------------------------- approach
     def _compute_approach(self):
         p = self.m.cargo.position(self.cargo)
-        # Approach from the west for both rows.  Cargo is collision-transparent
-        # to the robot, so a first-row box never wedges the approach.
-        self.t.direction = 1
-        start_x = p[0] - 0.68
-        lane_y = p[1] - self.t.side * 0.33
-        start_x = float(np.clip(start_x, 8.62, 11.18))
-        lane_y = float(np.clip(lane_y, -1.82, 1.82))
-        self.t.approach = (start_x, lane_y)
-        obs = [(self.m.cargo.position(o)[0], self.m.cargo.position(o)[1], 0.05) for o in self.m.cargo.cargo if o.side == 0 and o.index != self.cargo.index]
-        plan = self.m.grid.plan(self.m.pose[:2], self.t.approach, ())
+        # Approach from the field-centre flank: box on the left if it is in the
+        # northern half, on the right if it is in the southern half.
+        self.side = 1 if p[1] > 0.0 else -1
+        goal_x = p[0] - ARM_PICK_STAND_OFFSET
+        goal_y = p[1] - self.side * ARM_PICK_SIDE_OFFSET
+        goal_x = float(np.clip(goal_x, 8.30, 13.72))
+        goal_y = float(np.clip(goal_y, -1.86, 1.86))
+        self.t.approach = (goal_x, goal_y)
+        obstacles = [
+            (self.m.cargo.position(o)[0], self.m.cargo.position(o)[1], 0.15)
+            for o in self.m.cargo.cargo
+            if o.side == 0 and o.index != self.cargo.index
+        ]
+        plan = self.m.grid.plan(self.m.pose[:2], self.t.approach, obstacles)
         self.t.points = plan.points
         self.follower.set(plan)
         if not plan.ok:
             self.t.state = "failed"
             self.t.note = "取箱点无可行路径"
 
+    def _replan(self):
+        self.replans += 1
+        obstacles = [
+            (self.m.cargo.position(o)[0], self.m.cargo.position(o)[1], 0.15)
+            for o in self.m.cargo.cargo
+            if o.side == 0 and o.index != self.cargo.index
+        ]
+        plan = self.m.grid.plan(
+            self.m.pose[:2], self.t.approach, obstacles,
+            clear_start=True, extra_clearance=self.replans)
+        self.t.points = plan.points
+        self.follower.set(plan)
+        if not plan.ok:
+            self.t.state = "failed"
+            self.t.note = "取箱点无可行绕行路径"
+
+    # -------------------------------------------------------------------- tick
     def tick(self, dt: float) -> np.ndarray:
         self.t.elapsed += dt
         if self.cargo.side != 0:
@@ -146,76 +165,90 @@ class PickTask:
             self.t.state = "failed"
             self.t.note = "取箱超时"
             return np.zeros(3, dtype=np.float32)
+        if self.t.state == "failed":
+            return np.zeros(3, dtype=np.float32)
         if self.t.state == "idle":
             self.t.state = "approach"
-            self.t.note = "前往箱体侧方"
-            self.m.log(f"取箱 #{self.cargo.index} 接近点 {self.t.approach} 侧 {self.t.side} 方向 {self.t.direction}", "info")
+            self.t.note = "前往箱体前方取货位"
+            self.m.log(
+                f"取箱 #{self.cargo.index} 接近点 {self.t.approach} · 机械臂侧 {self.side}",
+                "info")
         if self.t.state == "approach":
             if self.t.elapsed - self._dbg_t > 4.0:
                 self._dbg_t = self.t.elapsed
-                self.m.log(f"接近 #{self.cargo.index}: pos ({self.m.pose[0]:.2f},{self.m.pose[1]:.2f}) 目标 {self.t.approach}", "info")
+                self.m.log(
+                    f"接近 #{self.cargo.index}: pos ({self.m.pose[0]:.2f},{self.m.pose[1]:.2f}) "
+                    f"目标 {self.t.approach}", "info")
             cmd, target, remain = self.follower.command(
-                self.m.pose, lookahead=0.62, speed=0.42, fine_distance=0.45, dt=dt)
+                self.m.pose, lookahead=0.62, speed=0.50, fine_distance=0.46, dt=dt)
             if self.follower.stuck:
                 if self.replans >= 2:
                     self.t.state = "failed"
                     self.t.note = "路径受阻，重规划失败"
                     return np.zeros(3, dtype=np.float32)
-                self.replans += 1
-                plan = self.m.grid.plan(
-                    self.m.pose[:2], self.t.approach, clear_start=True,
-                    extra_clearance=self.replans)
-                self.t.points = plan.points
-                self.follower.set(plan)
-                if not plan.ok:
-                    self.t.state = "failed"
-                    self.t.note = "取箱点无可行绕行路径"
-                    return np.zeros(3, dtype=np.float32)
+                self._replan()
                 self.m.log(f"取箱 #{self.cargo.index} 路径停滞 · 扩大避障重规划 {self.replans}/2", "warn")
                 return np.zeros(3, dtype=np.float32)
-            if remain < 0.22:
-                self.t.state = "align"
-                self.t.note = "对准取箱方向"
+            if remain < 0.30:
+                self.t.state = "final"
                 self.phase_elapsed = 0.0
-                self.m.log(f"到达接近点 #{self.cargo.index} ({self.m.pose[0]:.2f},{self.m.pose[1]:.2f})", "info")
+                self.t.note = "末端低速贴近取货位"
+            return cmd
+        if self.t.state == "final":
+            dx = self.t.approach[0] - self.m.pose[0]
+            dy = self.t.approach[1] - self.m.pose[1]
+            yaw = self.m.pose[2]
+            ex = math.cos(yaw) * dx + math.sin(yaw) * dy
+            ey = -math.sin(yaw) * dx + math.cos(yaw) * dy
+            self.phase_elapsed += dt
+            cmd = np.array([
+                float(np.clip(1.15 * ex, -0.20, 0.20)),
+                float(np.clip(1.15 * ey, -0.20, 0.20)),
+                float(np.clip(-1.6 * yaw, -0.35, 0.35)),
+            ], dtype=np.float32)
+            if math.hypot(dx, dy) < 0.07 or self.phase_elapsed > 2.2:
+                self.t.state = "align"
+                self.t.note = "对准取货方向"
+                self.phase_elapsed = 0.0
+                self.m.log(
+                    f"到达接近点 #{self.cargo.index} ({self.m.pose[0]:.2f},{self.m.pose[1]:.2f})",
+                    "info")
             return cmd
         if self.t.state == "align":
-            goal_yaw = 0.0 if self.t.direction > 0 else math.pi
-            err = _wrap(goal_yaw - self.m.pose[2])
+            err = _wrap(0.0 - self.m.pose[2])
             self.phase_elapsed += dt
-            cmd = np.array([0.0, 0.0, float(np.clip(2.2 * err, -0.9, 0.9))], dtype=np.float32)
-            if abs(err) < 0.12 or self.phase_elapsed > 2.0:
-                self.t.state = "sweep"
-                self.t.note = "侧向扫掠 · 接触取物"
-                self.sweep_elapsed = 0.0
-                self.m.log(f"开始扫掠 #{self.cargo.index} yaw {self.m.pose[2]:.2f}", "info")
+            cmd = np.array([0.0, 0.0, float(np.clip(3.0 * err, -1.0, 1.0))], dtype=np.float32)
+            if abs(err) < 0.10 or self.phase_elapsed > 1.8:
+                self.t.state = "reach"
+                self.phase_elapsed = 0.0
+                self.box_center = self.m.cargo.position(self.cargo)
+                self.m.arms.pick(self.side, self.box_center)
+                self.t.note = "机械臂伸出 · 吸盘对位箱顶"
+                self.m.log(f"机械臂伸出 · 吸盘对位 #{self.cargo.index}", "info")
             return cmd
-        if self.t.state == "sweep":
-            goal_yaw = 0.0 if self.t.direction > 0 else math.pi
-            err = _wrap(goal_yaw - self.m.pose[2])
-            cmd = np.array([0.42 * self.t.direction, 0.0, float(np.clip(1.4 * err, -0.45, 0.45))], dtype=np.float32)
-            self.sweep_elapsed += dt
-            p = self.m.cargo.position(self.cargo)
-            if math.hypot(p[0] - self.m.pose[0], p[1] - self.m.pose[1]) < 0.58 and p[2] < 0.40:
-                # The cargo manager attaches on contact; slow down to guarantee it.
-                cmd[0] *= 0.6
-            if self.sweep_elapsed > 4.2:
-                self.t.state = "retry"
-            return cmd
-        if self.t.state == "retry":
-            if self.retry_side == 0:
-                self.retry_side = 1
-                p = self.m.cargo.position(self.cargo)
-                # Never retry on the wall side of a boundary row.
-                if abs(p[1]) < 1.2:
-                    self.t.side = -self.t.side
-                self._compute_approach()
-                self.t.state = "approach"
-                self.t.note = "换侧重试"
-                self.t.elapsed = 0.0
-                return np.zeros(3, dtype=np.float32)
-            self.t.state = "failed"
-            self.t.note = "未检测到侧面接触"
+        if self.t.state == "reach":
+            self.phase_elapsed += dt
+            self.box_center = self.m.cargo.position(self.cargo)
+            self.m.arms.pick(self.side, self.box_center)
+            if self.m.arms.is_reached(self.side, ARM_REACH_TOLERANCE):
+                self.m.cargo.attach(self.cargo, self.side)
+                self.m.arms.carry(self.side)
+                self.t.state = "lift"
+                self.phase_elapsed = 0.0
+                self.t.note = "吸盘吸附 · 举升到高位"
+                self.m.log(
+                    f"吸盘吸附 #{self.cargo.index} · 举升到高位",
+                    "pickup")
+            elif self.phase_elapsed > 3.4:
+                self.t.state = "failed"
+                self.t.note = "吸盘未到达箱顶"
+                self.m.log(f"吸盘取箱失败 #{self.cargo.index} · 超出工作空间", "warn")
+            return np.zeros(3, dtype=np.float32)
+        if self.t.state == "lift":
+            self.phase_elapsed += dt
+            self.m.arms.carry(self.side)
+            if self.phase_elapsed > 0.40:
+                self.t.state = "done"
             return np.zeros(3, dtype=np.float32)
         return np.zeros(3, dtype=np.float32)
 
@@ -225,24 +258,83 @@ class PickTask:
 
 
 class DeliverTask:
+    """Lower one box per arm into the matching home zone, then stack if needed."""
+
     def __init__(self, mission, category: str):
         self.m = mission
         self.category = category
-        self.t = TaskState("deliver", timeout=24.0)
+        self.t = TaskState("deliver", timeout=30.0)
         self.follower = PathFollower()
-        self.deposit_timer = 0.0
-        self.deposit_retries = 0
+        self.phase_elapsed = 0.0
         self.replans = 0
+        self.side = 0
+        self.placed = 0
+        self.target_level = 0
         zx, zy = HOME[category]
         self.zone = (zx, zy)
-        self.t.approach = (zx - 0.34, zy)
-        obs = [(self.m.cargo.position(o)[0], self.m.cargo.position(o)[1], 0.16) for o in mission.cargo.cargo if o.side == 0]
-        plan = mission.grid.plan(mission.pose[:2], self.t.approach, ())
+        self.target_xy = (zx, zy)
+        self._begin_side(self._next_side())
+
+    def _carried(self):
+        return self.m.cargo.carried_of(self.category)
+
+    def _next_side(self) -> int:
+        remaining = self._carried()
+        if not remaining:
+            return 0
+        # Alternate flanks so both arms can place in the same zone.
+        return remaining[0].side
+
+    def _begin_side(self, side: int):
+        self.side = side
+        if side == 0:
+            self.t.state = "done"
+            return
+        zx, zy = self.zone
+        goal = (zx - ARM_PLACE_STAND_OFFSET, zy - side * ARM_PLACE_SIDE_OFFSET)
+        self.t.approach = (float(goal[0]), float(goal[1]))
+        obstacles = [
+            (self.m.cargo.position(o)[0], self.m.cargo.position(o)[1], 0.16)
+            for o in self.m.cargo.cargo if o.side == 0
+        ]
+        plan = self.m.grid.plan(self.m.pose[:2], self.t.approach, obstacles, clear_goal=True)
+        self.t.points = plan.points
+        self.follower.set(plan)
+        self.target_level = max(self.placed, self.m.cargo.zone_level(self.category))
+        if not plan.ok:
+            self.t.state = "failed"
+            self.t.note = "归位区无可行路径"
+
+    def _replan(self):
+        self.replans += 1
+        obstacles = [
+            (self.m.cargo.position(o)[0], self.m.cargo.position(o)[1], 0.16)
+            for o in self.m.cargo.cargo if o.side == 0
+        ]
+        plan = self.m.grid.plan(
+            self.m.pose[:2], self.t.approach, obstacles,
+            clear_start=True, clear_goal=True, extra_clearance=self.replans)
         self.t.points = plan.points
         self.follower.set(plan)
         if not plan.ok:
             self.t.state = "failed"
-            self.t.note = "归位区无可行路径"
+            self.t.note = "归位区无可行绕行路径"
+
+    def _stack_target_xy(self):
+        """Place a stacked box on the actual lower box, not the nominal centre."""
+        if self.target_level <= 0:
+            return self.zone
+        candidates = []
+        for c in self.m.cargo.cargo:
+            if c.side != 0 or c.category != self.category:
+                continue
+            p = self.m.cargo.position(c)
+            if p[2] < 0.24 and math.hypot(p[0] - self.zone[0], p[1] - self.zone[1]) < 0.30:
+                candidates.append(p)
+        if not candidates:
+            return self.zone
+        p = max(candidates, key=lambda q: q[2])
+        return (float(p[0]), float(p[1]))
 
     def tick(self, dt: float) -> np.ndarray:
         self.t.elapsed += dt
@@ -253,86 +345,104 @@ class DeliverTask:
             self.t.state = "failed"
             self.t.note = "投放超时"
             return np.zeros(3, dtype=np.float32)
+        if self.t.state == "failed":
+            return np.zeros(3, dtype=np.float32)
         if self.t.state == "idle":
             self.t.state = "approach"
             self.t.note = "前往归位区"
         if self.t.state == "approach":
             cmd, target, remain = self.follower.command(
-                self.m.pose, lookahead=0.62, speed=0.40, fine_distance=0.45, dt=dt)
+                self.m.pose, lookahead=0.62, speed=0.48, fine_distance=0.46, dt=dt)
             if self.follower.stuck:
                 if self.replans >= 2:
                     self.t.state = "failed"
                     self.t.note = "归位路径受阻，重规划失败"
                     return np.zeros(3, dtype=np.float32)
-                self.replans += 1
-                plan = self.m.grid.plan(
-                    self.m.pose[:2], self.t.approach, clear_start=True,
-                    extra_clearance=self.replans)
-                self.t.points = plan.points
-                self.follower.set(plan)
-                if not plan.ok:
-                    self.t.state = "failed"
-                    self.t.note = "归位区无可行绕行路径"
-                    return np.zeros(3, dtype=np.float32)
+                self._replan()
                 self.m.log(f"投放路径停滞 · 扩大避障重规划 {self.replans}/2", "warn")
                 return np.zeros(3, dtype=np.float32)
-            physical_pose = self._physical_pose()
-            yaw = float(physical_pose[2])
-            touching_sides = [c.side for c in self.m.cargo.carried_of(self.category)
-                              if self.m.cargo.touching_home_side(self.category, c.side, physical_pose[:2], yaw)]
-            if touching_sides:
-                self.t.state = "deposit"
-                self.deposit_timer = 0.0
-                self.deposit_retries = 0
-                self.t.note = "侧面接触 · 投放"
-                cmd = np.zeros(3, dtype=np.float32)
-            elif remain < 0.22:
-                # Turn the matching flank toward the home square before depositing.
-                side = self.m.cargo.carried_of(self.category)[0].side
-                dx, dy = self.zone[0] - self.m.pose[0], self.zone[1] - self.m.pose[1]
-                desired = math.atan2(dy, dx) - side * math.pi / 2
-                control_yaw = float(self.m.pose[2])
-                err = (desired - control_yaw + math.pi) % (2 * math.pi) - math.pi
-                wz = float(np.clip(err * 1.2, -0.65, 0.65))
-                lateral = side * 0.10 if abs(err) < 0.16 else 0.0
-                cmd = np.array([0.0, lateral, wz], dtype=np.float32)
+            if remain < 0.30:
+                self.t.state = "final"
+                self.phase_elapsed = 0.0
+                self.t.note = "末端低速贴近归位区"
             return cmd
-        if self.t.state == "deposit":
-            physical_pose = self._physical_pose()
-            yaw = float(physical_pose[2])
-            for cargo in self.m.cargo.carried_of(self.category):
-                if self.m.cargo.touching_home_side(self.category, cargo.side, physical_pose[:2], yaw):
-                    self.m.cargo.deposit(self.category, cargo.side)
-            self.deposit_timer += dt
-            remaining = self.m.cargo.carried_of(self.category)
-            if not remaining:
-                self.t.state = "retreat"
-                self.retreat_timer = 0.0
-            elif self.deposit_timer > 0.35:
-                # A second same-class box is on the opposite flank. Return to
-                # alignment so the follower can rotate that side into contact.
-                self.t.state = "approach"
-                self.deposit_timer = 0.0
-                self.deposit_retries += 1
-                self.t.note = "调整另一侧物块"
+        if self.t.state == "final":
+            dx = self.t.approach[0] - self.m.pose[0]
+            dy = self.t.approach[1] - self.m.pose[1]
+            yaw = self.m.pose[2]
+            ex = math.cos(yaw) * dx + math.sin(yaw) * dy
+            ey = -math.sin(yaw) * dx + math.cos(yaw) * dy
+            self.phase_elapsed += dt
+            cmd = np.array([
+                float(np.clip(1.15 * ex, -0.20, 0.20)),
+                float(np.clip(1.15 * ey, -0.20, 0.20)),
+                float(np.clip(-1.6 * yaw, -0.35, 0.35)),
+            ], dtype=np.float32)
+            if math.hypot(dx, dy) < 0.07 or self.phase_elapsed > 2.2:
+                self.t.state = "align"
+                self.phase_elapsed = 0.0
+                self.t.note = "对准归位区"
+            return cmd
+        if self.t.state == "align":
+            err = _wrap(0.0 - self.m.pose[2])
+            self.phase_elapsed += dt
+            cmd = np.array([0.0, 0.0, float(np.clip(3.0 * err, -1.0, 1.0))], dtype=np.float32)
+            if abs(err) < 0.10 or self.phase_elapsed > 1.8:
+                self.t.state = "lower"
+                self.phase_elapsed = 0.0
+                self.target_level = max(self.placed, self.m.cargo.zone_level(self.category))
+                self.target_xy = self._stack_target_xy()
+                z = 0.101 + 0.20 * self.target_level
+                self.m.arms.place(self.side, np.array([self.target_xy[0], self.target_xy[1], z]))
+                self.t.note = "吸盘下放 · 箱体入位"
+                self.m.log(
+                    f"吸盘下放 {CATEGORY_ZH[self.category]} → 归位区 "
+                    f"层 {self.target_level + 1}", "info")
+            return cmd
+        if self.t.state == "lower":
+            self.phase_elapsed += dt
+            z = 0.101 + 0.20 * self.target_level
+            self.m.arms.place(self.side, np.array([self.target_xy[0], self.target_xy[1], z]))
+            if self.m.arms.is_reached(self.side, 0.04) or self.phase_elapsed > 3.4:
+                cargo = self.m.cargo.release(self.category, self.side)
+                if cargo is not None:
+                    self.placed += 1
+                self.m.arms.stow(self.side)
+                if cargo is not None:
+                    self.m.log(
+                        f"箱体落位 #{cargo.index} · {CATEGORY_ZH[self.category]} "
+                        f"{'叠放' if self.target_level else '归位'}", "score")
+                self.t.state = "raise"
+                self.phase_elapsed = 0.0
+            return np.zeros(3, dtype=np.float32)
+        if self.t.state == "raise":
+            self.phase_elapsed += dt
+            if self.phase_elapsed > 0.25:
+                nxt = self._next_side()
+                if nxt == 0:
+                    self.t.state = "retreat"
+                    self.phase_elapsed = 0.0
+                else:
+                    self.replans = 0
+                    self._begin_side(nxt)
+                    self.t.state = "approach"
+                    self.t.note = "换另一侧吸盘投放"
+                    self.m.log("换另一侧吸盘 · 继续投放", "info")
             return np.zeros(3, dtype=np.float32)
         if self.t.state == "retreat":
-            self.retreat_timer += dt
-            if self.retreat_timer > 1.8:
+            self.phase_elapsed += dt
+            if self.phase_elapsed > 1.6:
                 self.t.state = "done"
                 return np.zeros(3, dtype=np.float32)
-            return np.array([-0.32, 0.0, 0.0], dtype=np.float32)
+            return np.array([-0.30, 0.0, 0.0], dtype=np.float32)
         return np.zeros(3, dtype=np.float32)
 
     @property
     def done(self):
         return self.t.state in ("done", "failed")
-
-    def _physical_pose(self):
-        if self.m.m_robot is None:
-            return self.m.pose
-        pos, _, yaw = self.m.m_robot.pose()
-        return np.array([pos[0], pos[1], yaw], dtype=np.float64)
+    @property
+    def done_legacy(self):  # pragma: no cover - compatibility marker
+        return self.done
 
 
 class ReturnTask:
@@ -578,7 +688,7 @@ class MissionController:
         cmd = self.task.tick(dt) if self.task is not None else np.zeros(3, dtype=np.float32)
         if self.cargo.carried_count != self.carried_prev:
             if self.cargo.carried_count > self.carried_prev:
-                self.log(f"侧面接触 · 取物成功 ({self.cargo.carried_count}/2)", "pickup")
+                self.log(f"双吸盘载运 ({self.cargo.carried_count}/2)", "pickup")
             self.carried_prev = self.cargo.carried_count
         return cmd
 

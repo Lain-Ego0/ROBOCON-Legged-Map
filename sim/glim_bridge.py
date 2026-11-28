@@ -7,6 +7,7 @@ import queue
 import struct
 import subprocess
 import threading
+import time
 from collections import deque
 from pathlib import Path
 
@@ -23,6 +24,7 @@ class GLIMBridge:
         self.dropped_scans = 0
         self.processed_scans = 0
         self.sync_warning_count = 0
+        self.restarts = 0
         self.generation = 0
         self.process = None
         self.log_file = None
@@ -72,6 +74,7 @@ class GLIMBridge:
                 "dropped_scans": self.dropped_scans,
                 "processed_scans": self.processed_scans,
                 "sync_warnings": self.sync_warning_count,
+                "restarts": self.restarts,
             }
 
     def close(self):
@@ -212,12 +215,43 @@ class GLIMBridge:
                     self._start_process()
                     continue
                 imu_samples, scan = item
-                self._write_batch(imu_samples, scan)
+                try:
+                    self._write_batch(imu_samples, scan)
+                except (BrokenPipeError, OSError, RuntimeError) as exc:
+                    # GLIM can abort on an empty internally-filtered cloud.  Keep
+                    # the HTTP/simulation loop alive and re-open the estimator;
+                    # the simulator re-anchors the next pose to its localizer.
+                    with self.lock:
+                        self.error = f"{type(exc).__name__}: {exc}; restarting GLIM"
+                        self.restarts += 1
+                        self.generation += 1
+                        self.poses.clear()
+                    self._clear_input()
+                    self._stop_process()
+                    time.sleep(0.6)
+                    try:
+                        self._start_process()
+                        with self.lock:
+                            self.error = None
+                    except Exception as restart_exc:  # noqa: BLE001
+                        with self.lock:
+                            self.error = f"GLIM restart failed: {type(restart_exc).__name__}: {restart_exc}"
+                        time.sleep(1.0)
         except Exception as exc:  # noqa: BLE001
             with self.lock:
                 self.error = f"{type(exc).__name__}: {exc}"
         finally:
             self._stop_process()
+
+    def _clear_input(self):
+        while True:
+            try:
+                item = self.input.get_nowait()
+            except queue.Empty:
+                return
+            if item == "stop":
+                self.input.put_nowait("stop")
+                return
 
     def _write_batch(self, imu_samples, scan):
         process = self.process

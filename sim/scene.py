@@ -4,6 +4,8 @@ from __future__ import annotations
 import pathlib
 import re
 
+from .config import ARM_CUP_OFFSET, ARM_LINK_FORE, ARM_LINK_UPPER, CARGO_MASS
+
 HERE = pathlib.Path(__file__).resolve().parent
 ASSETS = HERE / "assets"
 FIELD = ASSETS / "field.xml"
@@ -62,6 +64,99 @@ def _robot_fragment() -> tuple[str, str, str, str]:
     return defaults, assets, world, actuators
 
 
+def _arms_fragment() -> str:
+    """Two four-joint arms rigidly rooted on base_link, each ending in a cup.
+
+    The joint chain is yaw (z) + shoulder pitch (y) + elbow pitch (y) + wrist
+    pitch (y).  Every joint is a single-axis hinge driven by a position
+    actuator, so the arm is part of the robot dynamics instead of a mocap
+    decoration.  The cup points along the wrist frame -z; the controller keeps
+    that face vertical by commanding ``wrist = -(yaw + shoulder + elbow)``.
+    """
+    parts: list[str] = []
+    for side, tag in ((1, "L"), (-1, "R")):
+        parts.append(f"""
+    <body name="arm_{tag}_mount" pos="0.05 {side*0.12:.4f} 0.08">
+      <joint name="arm_{tag}_yaw" type="hinge" axis="0 0 1" limited="true" range="-2.8 2.8"
+             armature="0.012" damping="0.06" frictionloss="0.01"/>
+      <inertial pos="0 0 0" mass="0.030" diaginertia="0.00002 0.00002 0.00002"/>
+      <geom name="arm_{tag}_mount_geom" type="cylinder" size="0.028 0.015"
+            rgba="0.15 0.17 0.21 1" contype="8" conaffinity="5"/>
+      <body name="arm_{tag}_upper" pos="0 0 0">
+        <joint name="arm_{tag}_shoulder" type="hinge" axis="0 1 0" limited="true" range="-1.8 1.8"
+               armature="0.012" damping="0.05" frictionloss="0.01"/>
+        <inertial pos="{ARM_LINK_UPPER*0.5:.4f} 0 0" mass="0.100" diaginertia="0.00008 0.0009 0.0009"/>
+        <geom name="arm_{tag}_upper_geom" type="capsule"
+              fromto="0 0 0 {ARM_LINK_UPPER:.4f} 0 0" size="0.018"
+              rgba="0.70 0.74 0.80 1" contype="8" conaffinity="5"/>
+        <geom name="arm_{tag}_shoulder_geom" type="sphere" size="0.032"
+              rgba="0.12 0.14 0.17 1" contype="8" conaffinity="5"/>
+        <body name="arm_{tag}_fore" pos="{ARM_LINK_UPPER:.4f} 0 0">
+          <joint name="arm_{tag}_elbow" type="hinge" axis="0 1 0" limited="true" range="-2.5 2.5"
+                 armature="0.010" damping="0.04" frictionloss="0.01"/>
+          <inertial pos="{ARM_LINK_FORE*0.5:.4f} 0 0" mass="0.060" diaginertia="0.00004 0.00045 0.00045"/>
+          <geom name="arm_{tag}_fore_geom" type="capsule"
+                fromto="0 0 0 {ARM_LINK_FORE:.4f} 0 0" size="0.014"
+                rgba="0.76 0.80 0.86 1" contype="8" conaffinity="5"/>
+          <geom name="arm_{tag}_elbow_geom" type="sphere" size="0.030"
+                rgba="0.12 0.14 0.17 1" contype="8" conaffinity="5"/>
+          <body name="arm_{tag}_wrist" pos="{ARM_LINK_FORE:.4f} 0 0">
+            <joint name="arm_{tag}_wrist_joint" type="hinge" axis="0 1 0" limited="true"
+                   range="-2.5 2.5" armature="0.008" damping="0.03" frictionloss="0.005"/>
+            <inertial pos="0 0 -0.02" mass="0.040" diaginertia="0.00002 0.00002 0.00002"/>
+            <geom name="arm_{tag}_wrist_geom" type="sphere" size="0.028"
+                  rgba="0.12 0.14 0.17 1" contype="8" conaffinity="5"/>
+            <!-- Vacuum tool: the stem keeps the forearm above the box top. -->
+            <geom name="arm_{tag}_cup_base_geom" type="cylinder" size="0.032 0.010"
+                  pos="0 0 -0.016" rgba="0.10 0.11 0.13 1" contype="8" conaffinity="5"/>
+            <geom name="arm_{tag}_cup_rim_geom" type="cylinder" size="0.042 0.007"
+                  pos="0 0 -0.038" rgba="0.035 0.040 0.045 1" contype="8" conaffinity="5"/>
+            <geom name="arm_{tag}_cup_stem_geom" type="cylinder" size="0.012 0.058"
+                  pos="0 0 -0.104" rgba="0.20 0.22 0.25 1" contype="8" conaffinity="5"/>
+            <geom name="arm_{tag}_cup_bellows_geom" type="cylinder" size="0.020 0.018"
+                  pos="0 0 -0.164" rgba="0.12 0.13 0.15 1" contype="8" conaffinity="5"/>
+            <site name="arm_{tag}_cup_site" pos="0 0 -{ARM_CUP_OFFSET:.4f}" size="0.008"
+                  rgba="0 0 0 0"/>
+          </body>
+        </body>
+      </body>
+    </body>""")
+    return "\n".join(parts)
+
+
+def _arm_actuators_fragment() -> str:
+    rows: list[str] = []
+    for tag in ("L", "R"):
+        rows.append(
+            f'    <position name="arm_{tag}_yaw" joint="arm_{tag}_yaw" kp="45" kv="4" '
+            f'ctrlrange="-2.8 2.8" forcerange="-18 18"/>'
+        )
+        rows.append(
+            f'    <position name="arm_{tag}_shoulder" joint="arm_{tag}_shoulder" kp="90" kv="7" '
+            f'ctrlrange="-1.8 1.8" forcerange="-25 25"/>'
+        )
+        rows.append(
+            f'    <position name="arm_{tag}_elbow" joint="arm_{tag}_elbow" kp="70" kv="6" '
+            f'ctrlrange="-2.5 2.5" forcerange="-20 20"/>'
+        )
+        rows.append(
+            f'    <position name="arm_{tag}_wrist" joint="arm_{tag}_wrist_joint" kp="30" kv="3" '
+            f'ctrlrange="-2.5 2.5" forcerange="-10 10"/>'
+        )
+    return "\n".join(rows)
+
+
+def _grasp_equalites_fragment() -> str:
+    rows = []
+    for tag in ("L", "R"):
+        for i in range(8):
+            rows.append(
+                f'    <weld name="grasp_{tag}_{i}" body1="arm_{tag}_wrist" body2="block_{i}" '
+                f'active="false" solref="0.002 1" solimp="0.98 0.999 0.0001"/>'
+            )
+    return "\n".join(rows)
+
+
 def build() -> pathlib.Path:
     """Compose assets/scene.xml and return its path."""
     field = FIELD.read_text(encoding="utf-8")
@@ -73,6 +168,9 @@ def build() -> pathlib.Path:
             rf'(<geom name="extra_home_{kind}"[^>]*?rgba=")[^"]+(")',
             rf'\g<1>{rgba}\g<2>', field, count=1,
         )
+
+    arms = _arms_fragment()
+    arm_actuators = _arm_actuators_fragment()
 
     # Embed the robot assets and scoped defaults.
     field = field.replace(
@@ -93,19 +191,30 @@ def build() -> pathlib.Path:
     # only covers robot geoms.
     blocks = []
     for i, (x, y, category) in enumerate(STORAGE):
+        # Rule book: 200 mm cube, mass <= 0.3 kg.  Collision bits expose the
+        # box to the robot (bit 2), the field/walls (bit 1) and the other boxes
+        # (bit 4); boxes therefore cannot be walked or driven through.
         blocks.append(
             f'    <body name="block_{i}" pos="{x} {y} 0.101">'
             f'<freejoint name="block_{i}_joint"/>'
             f'<geom name="block_{i}_geom" type="box" size="0.1 0.1 0.1" '
-            f'rgba="{CATEGORY_COLORS[category]}" mass="0.3" '
-            f'friction="2.0 0.05 0.001" contype="4" conaffinity="4"/></body>'
+            f'rgba="{CATEGORY_COLORS[category]}" mass="{CARGO_MASS:.3f}" '
+            f'friction="1.2 0.02 0.001" contype="5" conaffinity="15"/></body>'
         )
-    field = field.replace('</worldbody>', robot_world + '\n' + '\n'.join(blocks) + '\n  </worldbody>', 1)
-    field = field.replace('</mujoco>', f'<actuator>{actuators}</actuator>\n</mujoco>', 1)
+    # The arm roots must live inside base_link, not in the worldbody.
+    base_close = robot_world.rfind('</body>')
+    if base_close < 0:  # pragma: no cover - defensive
+        raise RuntimeError("robot worldbody has no base_link closing tag")
+    robot_with_arms = robot_world[:base_close] + '\n' + arms + '\n  ' + robot_world[base_close:]
+    field = field.replace(
+        '</worldbody>',
+        robot_with_arms + '\n' + '\n'.join(blocks) + '\n  </worldbody>', 1)
+    field = field.replace('</mujoco>', f'<actuator>{actuators}\n{arm_actuators}</actuator>\n</mujoco>', 1)
     field = field.replace(
         '</mujoco>',
         '<sensor><accelerometer name="imu_accel" site="imu_lidar_site"/>'
-        '<gyro name="imu_gyro" site="imu_lidar_site"/></sensor>\n</mujoco>', 1)
+        '<gyro name="imu_gyro" site="imu_lidar_site"/></sensor>\n'
+        f'<equality>{_grasp_equalites_fragment()}</equality>\n</mujoco>', 1)
 
     # Cinematic viewport and lighting for the WebUI.
     field = re.sub(
@@ -141,9 +250,9 @@ def build() -> pathlib.Path:
                           '<headlight diffuse="0.46 0.46 0.46" ambient="0.17 0.17 0.17" specular="0.04 0.04 0.04" />')
     field = field.replace('diffuse="0.75 0.75 0.75" castshadow="true"', 'diffuse="0.55 0.55 0.55" castshadow="true"')
 
-    # Collision bits: robot/field use bit 1, cargo uses bit 4.  Cargo can rest
-    # and stack on the floor but is invisible to the robot's collision mask,
-    # so side-contact pickup never launches a box across the arena.
+    # Collision bits: bit 1 = field/walls, bit 2 = robot, bit 4 = cargo.  The
+    # floors participate in all three masks; cargo boxes collide with the
+    # robot and can no longer be passed through.
     for floor_name in ("ground", "arena", "extra_area_floor"):
         pattern = re.compile(rf'(<geom name="{floor_name}".*?)(/?>)', re.S)
 
@@ -153,6 +262,7 @@ def build() -> pathlib.Path:
             return tag.rstrip() + ' contype="5" conaffinity="5"' + match.group(2)
 
         field = pattern.sub(_floor, field, count=1)
+    field = "\n".join(line.rstrip() for line in field.splitlines()) + "\n"
     SCENE.write_text(field, encoding="utf-8")
     return SCENE
 

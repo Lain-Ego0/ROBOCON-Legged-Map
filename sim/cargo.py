@@ -1,25 +1,44 @@
-"""Cargo boxes: side-contact pickup, rigid carry, and zone deposition."""
+"""Rule-book cargo boxes and dual suction-arm manipulation bookkeeping."""
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 
 from .config import (
-    ARM_CARRY_MIN_HEIGHT,
-    ARM_GRIP_HEIGHT_OFFSET,
-    ARM_GRIP_LONGITUDINAL_OFFSET,
-    ARM_GRIP_SIDE_OFFSET,
-    ARM_REACH_BOX_Z_MAX,
-    ARM_REACH_BOX_Z_MIN,
-    ARM_REACH_LONGITUDINAL,
-    ARM_REACH_SIDE_MAX,
-    ARM_REACH_SIDE_MIN,
+    CARGO_HALF_SIZE,
+    CARGO_MASS,
     CATEGORIES,
     HOME,
     STORAGE,
 )
+
+CARGO_Z = CARGO_HALF_SIZE + 0.001
+STACK_PITCH = 2.0 * CARGO_HALF_SIZE
+
+
+def quat_conj(q: np.ndarray) -> np.ndarray:
+    return np.array([q[0], -q[1], -q[2], -q[3]], dtype=np.float64)
+
+
+def quat_mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    aw, ax, ay, az = a
+    bw, bx, by, bz = b
+    return np.array([
+        aw * bw - ax * bx - ay * by - az * bz,
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+    ], dtype=np.float64)
+
+
+def quat_rotate_inv(q: np.ndarray, v: np.ndarray) -> np.ndarray:
+    qw, qx, qy, qz = q
+    xyz = np.array([qx, qy, qz])
+    # inverse rotation = conjugate quaternion
+    return v - 2.0 * qw * np.cross(xyz, v) + 2.0 * np.cross(xyz, np.cross(xyz, v))
+
 
 
 @dataclass
@@ -32,7 +51,7 @@ class Cargo:
     joint_id: int
     qpos_adr: int
     dof_adr: int
-    side: int = 0                 # +1 left, -1 right, 0 free
+    side: int = 0                 # +1 left arm, -1 right arm, 0 free
     storage_departed: bool = False
     deposited_zone: str | None = None
     deposited_full: bool = False
@@ -40,13 +59,14 @@ class Cargo:
 
 
 class CargoManager:
-    """Owns the eight 200 mm cargo boxes and the simplified manipulation model.
+    """Owns the eight 200 mm cargo boxes and their hand-off states.
 
-    Two fixed grasp points approximate limited-DoF side arms. A box can be
-    grasped only inside a bounded workspace near the middle of a free flank.
-    Carried boxes are kinematically locked to the corresponding grip point,
-    and their collision is disabled to keep the
-    contact solver stable.
+    Boxes are real dynamic bodies: the rule-book mass is 0.3 kg, and the
+    collision masks let them collide with the robot, the field walls, the
+    floor and each other.  While a suction cup holds a box it follows the cup
+    kinematically and its collision is disabled so the contact solver never
+    fights the carrier.  Releasing re-enables collision before the box settles
+    in a home zone.
     """
 
     def __init__(self, model, data):
@@ -56,18 +76,28 @@ class CargoManager:
         self.model = model
         self.data = data
         self.cargo: list[Cargo] = []
+        self.grasp_eq: dict[tuple[int, int], int] = {}
+        self.wrist_body: dict[int, int] = {}
+        self.grasp_active: dict[int, int] = {}
         for i, (x, y, category) in enumerate(STORAGE):
             body = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, f"block_{i}")
             geom = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, f"block_{i}_geom")
             joint = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, f"block_{i}_joint")
             self.cargo.append(Cargo(
-                index=i, category=category, initial=(x, y, 0.101),
+                index=i, category=category, initial=(x, y, CARGO_Z),
                 body_id=body, geom_id=geom, joint_id=joint,
                 qpos_adr=int(model.jnt_qposadr[joint]),
                 dof_adr=int(model.jnt_dofadr[joint]),
             ))
         self.base_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "base_link")
-        self._lock_collision = {}
+        self.mass = float(CARGO_MASS)
+        for side, tag in ((1, "L"), (-1, "R")):
+            self.wrist_body[side] = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, f"arm_{tag}_wrist")
+            for cargo in self.cargo:
+                eq = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_EQUALITY, f"grasp_{tag}_{cargo.index}")
+                if eq < 0:
+                    raise ValueError(f"missing grasp weld grasp_{tag}_{cargo.index}")
+                self.grasp_eq[(side, cargo.index)] = eq
         self.reset()
 
     # ------------------------------------------------------------------ state
@@ -79,14 +109,14 @@ class CargoManager:
     def carried_count(self) -> int:
         return sum(1 for c in self.cargo if c.side != 0)
 
+    def side_available(self, side: int) -> bool:
+        return not any(c.side == side for c in self.cargo)
+
     def free_side(self) -> int:
         for side in (1, -1):
             if self.side_available(side):
                 return side
         return 0
-
-    def side_available(self, side: int) -> bool:
-        return not any(c.side == side for c in self.cargo)
 
     def position(self, c: Cargo) -> np.ndarray:
         return self.data.xpos[c.body_id].copy()
@@ -104,6 +134,8 @@ class CargoManager:
 
     # ------------------------------------------------------------------ reset
     def reset(self) -> None:
+        for eq in self.grasp_eq.values():
+            self.data.eq_active[eq] = 0
         for c in self.cargo:
             self._collision(c, True)
             c.side = 0
@@ -121,110 +153,71 @@ class CargoManager:
         if len(positions) != len(self.cargo):
             raise ValueError("layout must contain one position per cargo box")
         for cargo, (x, y) in zip(self.cargo, positions):
-            cargo.initial = (float(x), float(y), 0.101)
+            cargo.initial = (float(x), float(y), CARGO_Z)
         self.reset()
 
-    def _collision(self, c: Cargo, enabled: bool) -> None:
-        self.model.geom_contype[c.geom_id] = 4 if enabled else 0
-        self.model.geom_conaffinity[c.geom_id] = 4 if enabled else 0
+    def _collision(self, c: Cargo, enabled: bool, conaffinity: int | None = None) -> None:
+        # contype: field/wall bit 1 + cargo bit 4; conaffinity also includes the
+        # robot bit 2 and arm bit 8 so a free box cannot be passed through.
+        self.model.geom_contype[c.geom_id] = 5 if enabled else 0
+        self.model.geom_conaffinity[c.geom_id] = (15 if conaffinity is None else conaffinity) if enabled else 0
         self.model.geom_group[c.geom_id] = 0 if enabled else 2
 
-    # ----------------------------------------------------------------- pickup
-    def try_pickup(self, base_pos: np.ndarray, yaw: float, max_carry: int = 2, target_index: int | None = None) -> Cargo | None:
-        """Grasp a box inside the reachable centre section of a free side arm."""
-        if self.carried_count >= max_carry:
-            return None
-        c, s = math.cos(yaw), math.sin(yaw)
-        for cargo in self.cargo:
-            if cargo.side != 0 or cargo.deposited_zone:
-                continue
-            if target_index is not None and cargo.index != target_index:
-                continue
-            p = self.position(cargo)
-            if not ARM_REACH_BOX_Z_MIN <= p[2] <= ARM_REACH_BOX_Z_MAX:
-                continue
-            dx, dy = p[0] - base_pos[0], p[1] - base_pos[1]
-            lx = c * dx + s * dy
-            ly = -s * dx + c * dy
-            if abs(lx) > ARM_REACH_LONGITUDINAL:
-                continue
-            if not (ARM_REACH_SIDE_MIN <= abs(ly) <= ARM_REACH_SIDE_MAX):
-                continue
-            side = 1 if ly > 0 else -1
-            if not self.side_available(side):
-                continue
-            cargo.storage_departed = True
-            cargo.side = side
-            self._collision(cargo, False)
-            return cargo
-        return None
-
-    def sync_carried(self) -> None:
-        """Called before every physics substep while boxes are carried."""
-        # xpos/xquat already contains the forward kinematics for this step.
-        pos = self.data.xpos[self.base_id]
-        quat = self.data.xquat[self.base_id]
-        qw, qx, qy, qz = quat
-        yaw = math.atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))
-        c, s = math.cos(yaw), math.sin(yaw)
-        for cargo in self.cargo:
-            if cargo.side == 0:
-                continue
-            off_x = ARM_GRIP_LONGITUDINAL_OFFSET
-            off_y = cargo.side * ARM_GRIP_SIDE_OFFSET
-            x = pos[0] + c * off_x - s * off_y
-            y = pos[1] + s * off_x + c * off_y
-            z = max(ARM_CARRY_MIN_HEIGHT, pos[2] + ARM_GRIP_HEIGHT_OFFSET)
-            self.data.qpos[cargo.qpos_adr:cargo.qpos_adr + 3] = [x, y, z]
-            self.data.qpos[cargo.qpos_adr + 3:cargo.qpos_adr + 7] = quat
-            self.data.qvel[cargo.dof_adr:cargo.dof_adr + 6] = 0.0
+    # ------------------------------------------------------------------ arms
+    def attach(self, cargo: Cargo, side: int) -> None:
+        """Weld the box to the actual cup pose without moving or snapping it."""
+        if cargo.side != 0 or not self.side_available(side):
+            raise ValueError("cargo/arm is already occupied")
+        eq = self.grasp_eq[(side, cargo.index)]
+        wrist = self.wrist_body[side]
+        p1 = np.asarray(self.data.xpos[wrist], dtype=np.float64)
+        q1 = np.asarray(self.data.xquat[wrist], dtype=np.float64)
+        p2 = np.asarray(self.data.xpos[cargo.body_id], dtype=np.float64)
+        q2 = np.asarray(self.data.xquat[cargo.body_id], dtype=np.float64)
+        rel_p = quat_rotate_inv(q1, p2 - p1)
+        rel_q = quat_mul(quat_conj(q1), q2)
+        self.model.eq_data[eq, 0:3] = 0.0
+        self.model.eq_data[eq, 3:6] = rel_p
+        self.model.eq_data[eq, 6:10] = rel_q
+        self.model.eq_data[eq, 10] = 1.0
+        self.model.eq_data[eq, 11] = 0.0
+        self.data.eq_active[eq] = 1
+        cargo.storage_departed = True
+        cargo.side = side
+        self.grasp_active[cargo.index] = eq
+        # The weld carries the box; contact against the robot/arm would fight it.
+        self._collision(cargo, False)
 
     # --------------------------------------------------------------- delivery
-    def zone_occupants(self, category: str, max_distance: float = 0.32) -> list[Cargo]:
+    def zone_level(self, category: str) -> int:
+        """Number of already settled boxes in a home zone (0 or 1 for scoring)."""
         cx, cy = HOME[category]
-        out = []
+        level = 0
         for c in self.cargo:
             if c.side != 0 or c.category != category:
                 continue
             p = self.position(c)
-            if math.hypot(p[0] - cx, p[1] - cy) < max_distance:
-                out.append(c)
-        return out
+            if math.hypot(p[0] - cx, p[1] - cy) < 0.30 and p[2] < 0.24:
+                level += 1
+        return min(level, 1)
 
-    def touching_home_side(self, category: str, side: int, base_pos: np.ndarray, yaw: float) -> bool:
-        """Whether the carried box on one flank overlaps its matching home cell."""
-        cx, cy = HOME[category]
-        c, s = math.cos(yaw), math.sin(yaw)
-        off_x = ARM_GRIP_LONGITUDINAL_OFFSET
-        off_y = side * ARM_GRIP_SIDE_OFFSET
-        box_x = base_pos[0] + c * off_x - s * off_y
-        box_y = base_pos[1] + s * off_x + c * off_y
-        # SAT for the rotated 0.2 m cargo square against the 0.3 m home square.
-        dx, dy = box_x - cx, box_y - cy
-        home_radius = 0.15 * (abs(c) + abs(s))
-        return (abs(dx) <= 0.25 and abs(dy) <= 0.25
-                and abs(dx * c + dy * s) <= 0.1 + home_radius
-                and abs(-dx * s + dy * c) <= 0.1 + home_radius)
-
-    def deposit(self, category: str, side: int | None = None) -> list[Cargo]:
-        """Place carried boxes of ``category`` (optionally one flank) into its home cell."""
-        cx, cy = HOME[category]
-        existing = [c for c in self.zone_occupants(category) if self.position(c)[2] < 0.22]
-        level = 0 if not existing else len(existing)
-        out = []
-        for cargo in [c for c in self.cargo if c.side != 0 and c.category == category and (side is None or c.side == side)]:
-            self._collision(cargo, True)
-            cargo.side = 0
-            z = 0.101 + 0.20 * level
-            self.data.qpos[cargo.qpos_adr:cargo.qpos_adr + 3] = [cx, cy, z]
-            self.data.qpos[cargo.qpos_adr + 3:cargo.qpos_adr + 7] = [1.0, 0.0, 0.0, 0.0]
-            self.data.qvel[cargo.dof_adr:cargo.dof_adr + 6] = 0.0
-            cargo.deposited_zone = category
-            cargo.stack_upper = level > 0
-            cargo.deposited_full = True
-            level += 1
-            out.append(cargo)
-        return out
+    def release(self, category: str, side: int) -> Cargo | None:
+        """Release the weld at the box's current pose and let physics settle it."""
+        carried = [c for c in self.cargo if c.side == side and c.category == category]
+        if not carried:
+            return None
+        cargo = carried[0]
+        eq = self.grasp_active.pop(cargo.index, self.grasp_eq[(side, cargo.index)])
+        self.data.eq_active[eq] = 0
+        # Home-zone boxes collide with the floor and each other, but not with
+        # the arms: a later stack approach must not shove an already scored box.
+        self._collision(cargo, True, conaffinity=5)
+        self.data.qvel[cargo.dof_adr:cargo.dof_adr + 6] = 0.0
+        cargo.side = 0
+        cargo.deposited_zone = category
+        cargo.deposited_full = True
+        cargo.stack_upper = bool(self.position(cargo)[2] > 0.22)
+        return cargo
 
     # --------------------------------------------------------------- telemetry
     def snapshot(self) -> list[dict]:
@@ -246,5 +239,6 @@ class CargoManager:
                 "side": c.side,
                 "pos": [round(float(v), 3) for v in p],
                 "storage_departed": c.storage_departed,
+                "mass": self.mass,
             })
         return out

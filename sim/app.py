@@ -6,28 +6,28 @@ Run:
 from __future__ import annotations
 
 import argparse
-import io
+import gzip
 import json
 import math
 import mimetypes
 import os
 import pathlib
-import sys
+import struct
 import threading
 import time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
-os.environ.setdefault("MUJOCO_GL", "egl")
-
 import mujoco
 import numpy as np
 
 from . import scene as scene_builder
+from .arms import ArmController
 from .cargo import CargoManager
 from .config import (
-    ASSETS, CAMERA_PRESETS, CATEGORIES, CATEGORY_COLORS, CATEGORY_ZH,
+    ARM_CARRY_BOX, ARM_CUP_OFFSET, ARM_LINK_FORE, ARM_LINK_UPPER, ASSETS, CAMERA_PRESETS,
+    CARGO_HALF_SIZE, CARGO_MASS, CATEGORIES, CATEGORY_COLORS, CATEGORY_ZH,
     CMD_LIMITS, HOST, HOME, HOME_ORDER, LIDAR3D_CHANNELS, LIDAR3D_MAX_RANGE,
     LIDAR3D_NOISE_STD, LIDAR3D_PROFILE, LIDAR3D_RAYS_PER_SCAN, LIDAR3D_SCAN_HZ,
     MISSION_SECONDS, OBSTACLE_CHECKPOINT_RADIUS, OBSTACLE_ROUTE, POLICY, PORT,
@@ -37,9 +37,12 @@ from .glim_bridge import GLIMBridge
 from .localization import GLIMLocalizer, LidarScanner, LidarScanner3D
 from .minimap import render as render_map
 from .mission import MissionController, RuleScoring
-from .planning import OccupancyGrid, PathFollower, PathPlan
-from .render import RenderThread
+from .planning import OccupancyGrid, PathFollower
 from .robot import SdogPolicy, quat_to_yaw
+
+MJB = ASSETS / "scene.mjb"
+MJB_GZ = ASSETS / "scene.mjb.gz"
+POSE_MAGIC = 0x52424F50  # "RBOP"
 
 MODES = {
     "logistics": {
@@ -68,13 +71,14 @@ class SimState:
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.paused = False
-        self.render_event = threading.Event()
-        self.snapshot_lock = threading.Lock()
-        self.snapshot = None
-        self.frame_jpeg: bytes | None = None
-        self.frame_id = 0
-        self.render_error: str | None = None
-        self.render_dirty = True
+        self.pose_lock = threading.Lock()
+        self.pose_packet = b""
+        self.pose_seq = 0
+        self.pose_time = 0.0
+        self.scene_bytes: bytes = b""
+        self.scene_gzip: bytes = b""
+        self.scene_version = 0
+        self.reset_id = 0
         self.camera_mode = "chase"
         self.orbit_azimuth = 135.0
         self.orbit_elevation = -28.0
@@ -198,13 +202,13 @@ class Simulator(threading.Thread):
         self.last_telemetry = 0.0
         self.last_scan = -1.0
         self.last_score = 0.0
-        self.last_snapshot = 0.0
         self.scan_clock = 0.0
         self._last_command = np.zeros(3, dtype=np.float32)
         self.last_reloc_attempt = -10.0
         self.lost_handled = False
         self.distance = 0.0
         self.last_gt = None
+        self.gt_history: deque = deque(maxlen=600)
         self.wall_start = time.monotonic()
         self.tour: ObstacleTour | None = None
 
@@ -222,6 +226,7 @@ class Simulator(threading.Thread):
             model.opt.ls_iterations = 50
         self.data = mujoco.MjData(model)
         self.robot = SdogPolicy(model, self.data, POLICY)
+        self.arms = ArmController(model, self.data)
         self.cargo = CargoManager(model, self.data)
         self.grid = OccupancyGrid(model, self.data)
         self.lidar = LidarScanner(model, self.data)
@@ -229,7 +234,9 @@ class Simulator(threading.Thread):
         self.imu_accel_adr, self.imu_gyro_adr = self._sensor_addresses(model)
         self.scoring = RuleScoring()
         self.mission = MissionController(self.cargo, self.grid, self.scoring, START_LOGISTICS[:2])
+        self.mission.arms = self.arms
         self.localizer = GLIMLocalizer(START_LOGISTICS[:2], 0.0)
+        self._prepare_scene_binary()
         root = pathlib.Path(__file__).resolve().parents[1]
         glim_build_dir = pathlib.Path(
             os.environ.get("ROBOCON_GLIM_BUILD_DIR", root / "build/glim-conda-runtime")
@@ -250,8 +257,28 @@ class Simulator(threading.Thread):
         self.state.map_png = render_map(model, self.data)
         self.spawn = START_LOGISTICS
         self._reset_runtime(first=True)
-        self.renderer = RenderThread(model, self.state, width=self.args.width, height=self.args.height)
-        self.renderer.start()
+
+    def _prepare_scene_binary(self):
+        """Export the compiled model for the browser's MuJoCo WASM runtime."""
+        try:
+            if not MJB.exists() or MJB.stat().st_mtime < SCENE.stat().st_mtime:
+                mujoco.mj_saveModel(self.model, str(MJB), None)
+            scene_bytes = MJB.read_bytes()
+            gz_path = MJB_GZ
+            if not gz_path.exists() or gz_path.stat().st_mtime < MJB.stat().st_mtime:
+                gz_path.write_bytes(gzip.compress(scene_bytes, compresslevel=6))
+            self.state.scene_bytes = scene_bytes
+            self.state.scene_gzip = gz_path.read_bytes()
+            self.state.scene_version = int(MJB.stat().st_mtime)
+            print(
+                f"[sim] browser scene: {MJB.name} {len(scene_bytes)/1e6:.1f} MB "
+                f"({len(self.state.scene_gzip)/1e6:.1f} MB gzip)",
+                flush=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(f"[sim] scene export failed: {type(exc).__name__}: {exc}", flush=True)
+            self.state.scene_bytes = b""
+            self.state.scene_gzip = b""
 
     def _config(self):
         return {
@@ -277,20 +304,41 @@ class Simulator(threading.Thread):
                 "hardware_target_point_rate_hz": 200000.0,
             },
             "map_url": "/map.png",
+            "scene_url": "/scene.mjb",
+            "scene_version": self.state.scene_version,
+            "renderer": "mujoco-wasm+three",
+            "nq": int(self.model.nq),
+            "nmocap": int(self.model.nmocap),
+            "cargo": {"mass_kg": CARGO_MASS, "size_m": 2 * CARGO_HALF_SIZE, "rule": "2027 V2.0 §3.2"},
+            "arms": {
+                "count": 2,
+                "joints_per_arm": 4,
+                "actuators": 8,
+                "upper_m": ARM_LINK_UPPER,
+                "fore_m": ARM_LINK_FORE,
+                "cup_offset_m": ARM_CUP_OFFSET,
+                "carry_box_local_m": list(ARM_CARRY_BOX),
+                "effector": "vacuum-cup",
+            },
         }
 
     def _reset_runtime(self, first=False):
+        self.state.reset_id = (self.state.reset_id + 1) & 0xFFFFFFFF
         spawn = self.spawn
         self.robot.reset(spawn, 0.0)
         for _ in range(30):
             mujoco.mj_step(self.model, self.data)
         self.cargo.reset()
+        pos, quat, _ = self.robot.pose()
+        self.arms.reset(pos, quat)
         self.localizer.reset(spawn[:2], 0.0)
         self.mission.reset(spawn[:2])
+        self.mission.arms = self.arms
         self.scoring.reset()
         self.started = False
         self.distance = 0.0
         self.last_gt = None
+        self.gt_history.clear()
         self.last_scan = -1.0
         self.lidar3d.reset()
         self.imu_pending.clear()
@@ -309,8 +357,7 @@ class Simulator(threading.Thread):
         self.auto_start_at = None
         with self.state.lock:
             self.state.error = None
-            self.state.render_dirty = True
-        self._publish_snapshot()
+        self._publish_pose()
 
     @staticmethod
     def _sensor_addresses(model):
@@ -329,13 +376,24 @@ class Simulator(threading.Thread):
         if scan is not None and self.glim_bridge.submit(self.imu_pending, scan):
             self.imu_pending = []
 
-    def _publish_snapshot(self):
+    def _publish_pose(self):
+        """Publish a compact binary pose packet for the WASM/Three.js viewer.
+
+        Layout: uint32 magic, uint32 sequence, uint32 reset id, float64 sim
+        time, then float32 qpos, mocap positions and mocap quaternions.  The
+        browser runs MuJoCo forward kinematics on these values, so only ~0.5 kB
+        per frame crosses the wire instead of a rendered image.
+        """
         d = self.data
-        snap = (d.qpos.copy(), d.qvel.copy(), d.act.copy(), d.ctrl.copy(),
-                d.mocap_pos.copy(), d.mocap_quat.copy(), float(d.time))
-        with self.state.snapshot_lock:
-            self.state.snapshot = snap
-        self.state.render_event.set()
+        qpos = np.asarray(d.qpos, dtype=np.float32).tobytes()
+        mocap_pos = np.asarray(d.mocap_pos, dtype=np.float32).tobytes()
+        mocap_quat = np.asarray(d.mocap_quat, dtype=np.float32).tobytes()
+        with self.state.pose_lock:
+            self.state.pose_seq = (self.state.pose_seq + 1) & 0xFFFFFFFF
+            header = struct.pack("<IIId", POSE_MAGIC, self.state.pose_seq,
+                                 self.state.reset_id, float(d.time))
+            self.state.pose_packet = header + qpos + mocap_pos + mocap_quat
+            self.state.pose_time = time.monotonic()
 
     def _switch_mode(self, mode: str):
         if mode not in MODES:
@@ -371,7 +429,7 @@ class Simulator(threading.Thread):
                     with self.state.lock:
                         self.state.layout_confirmed = True
                         self.state.layout_applied.set()
-                    self._publish_snapshot()
+                    self._publish_pose()
                 if self.state.reset_requested:
                     with self.state.lock:
                         self.state.reset_requested = False
@@ -382,8 +440,6 @@ class Simulator(threading.Thread):
                         self.state.pending_mode = None
                     self._switch_mode(mode)
                 if self.state.paused:
-                    if self.state.render_dirty:
-                        self._publish_snapshot()
                     time.sleep(0.02)
                     next_tick = time.perf_counter()
                     continue
@@ -401,15 +457,34 @@ class Simulator(threading.Thread):
                 self.state.error = f"runtime: {type(exc).__name__}: {exc}"
         finally:
             self.state.stop.set()
-            self.state.render_event.set()
             if hasattr(self, "glim_bridge"):
                 self.glim_bridge.close()
 
     def _tick(self, dt):
         st = self.state
+        # A native GLIM restart gets a new generation.  Drop the stale pose and
+        # re-anchor the next estimate to the 2-D localizer instead of jumping
+        # the robot back to the spawn point.
+        if self.glim_bridge.generation != self.glim_generation:
+            self.glim_generation = self.glim_bridge.generation
+            self.glim_pose = None
+            self.glim_stamp = None
+            self.glim_alignment = None
         glim_age = math.inf if self.glim_stamp is None else max(0.0, float(self.data.time) - self.glim_stamp)
         glim_valid = self.glim_pose is not None and glim_age <= 0.75
         navigation_pose = self.glim_pose if glim_valid else self.localizer.pose
+        if glim_valid:
+            # Remove the estimator-to-control latency by dead-reckoning the
+            # delayed pose over a bounded age (max 0.30 s).
+            age = min(max(0.0, float(self.data.time) - self.glim_stamp), 0.30)
+            if age > 0.0:
+                vx, vy = self.robot.world_velocity()[:2]
+                yaw = self.glim_pose[2] + self.robot.yaw_rate_world() * age
+                navigation_pose = np.array([
+                    self.glim_pose[0] + vx * age,
+                    self.glim_pose[1] + vy * age,
+                    (yaw + math.pi) % (2.0 * math.pi) - math.pi,
+                ])
         # Automatic mission start only for the logistics demo.
         if self.auto_start_at is not None and time.monotonic() >= self.auto_start_at:
             self.auto_start_at = None
@@ -432,9 +507,13 @@ class Simulator(threading.Thread):
         cmd[0] = float(np.clip(cmd[0], -CMD_LIMITS[0], CMD_LIMITS[0]))
         cmd[1] = float(np.clip(cmd[1], -CMD_LIMITS[1], CMD_LIMITS[1]))
         cmd[2] = float(np.clip(cmd[2], -CMD_LIMITS[2], CMD_LIMITS[2]))
+        def _pre_step():
+            base_pos, base_quat, _ = self.robot.pose()
+            self.arms.step(self.model.opt.timestep, base_pos, base_quat)
+
         self.robot.infer_step(
             cmd,
-            pre_step=self.cargo.sync_carried,
+            pre_step=_pre_step,
             post_step=self._capture_slam_sensors,
         )
         for record in self.glim_bridge.drain_poses():
@@ -450,7 +529,10 @@ class Simulator(threading.Thread):
                 angle = -yaw_est
                 c, s = math.cos(angle), math.sin(angle)
                 aligned_xy = np.array([c * raw[0] - s * raw[1], s * raw[0] + c * raw[1]])
-                self.glim_alignment = (angle, self.spawn[0] - aligned_xy[0], self.spawn[1] - aligned_xy[1])
+                # The first pose is anchored to the spawn; a restarted estimator
+                # is anchored to the current 2-D localizer pose.
+                anchor = self.localizer.pose[:2]
+                self.glim_alignment = (angle, anchor[0] - aligned_xy[0], anchor[1] - aligned_xy[1])
             angle, tx, ty = self.glim_alignment
             c, s = math.cos(angle), math.sin(angle)
             self.glim_pose = np.array([
@@ -460,15 +542,9 @@ class Simulator(threading.Thread):
             ])
         pos, quat, yaw = self.robot.pose()
         gt = np.array([pos[0], pos[1], yaw], dtype=np.float64)
-        # Side-contact pickup.  During a pick task only the selected box can attach.
-        target = None
-        allow_pickup = self.mode == "manual"
-        if self.mode == "logistics" and self.mission.task is not None and self.mission.task.t.name == "pick":
-            target = self.mission.task.t.target
-            allow_pickup = True
-        cargo = self.cargo.try_pickup(pos, yaw, target_index=target) if allow_pickup else None
-        if cargo is not None:
-            self.mission.log(f"侧面接触 · 取物成功 #{cargo.index} {CATEGORY_ZH[cargo.category]}", "pickup")
+        self.gt_history.append((float(self.data.time), float(pos[0]), float(pos[1]), float(yaw)))
+        # Suction/release is owned by the arm tasks; cargo is now a collision
+        # body, not a proximity-triggered attachment.
         # Range-inertial localization.
         self.localizer.predict(dt, self.robot.body_velocity(), self.robot.yaw_rate_world())
         self.scan_clock += dt
@@ -482,13 +558,11 @@ class Simulator(threading.Thread):
         if self.last_gt is not None:
             self.distance += math.hypot(pos[0] - self.last_gt[0], pos[1] - self.last_gt[1])
         self.last_gt = (pos[0], pos[1])
-        self._publish_snapshot()
+        self._publish_pose()
         now = time.monotonic()
         if now - self.last_telemetry >= 0.10:
             self.last_telemetry = now
             self._publish_telemetry()
-        if now - self.last_snapshot >= 0.20:
-            self.last_snapshot = now
 
     def _manual_command(self):
         keys = set(self.state.keys)
@@ -501,6 +575,22 @@ class Simulator(threading.Thread):
             (int("q" in keys) - int("e" in keys)) * 1.0 * turbo,
         ], dtype=np.float32)
 
+    def _gt_at(self, stamp: float):
+        """Interpolate ground truth at a delayed pose timestamp."""
+        if stamp is None or len(self.gt_history) < 2:
+            return None
+        hist = self.gt_history
+        if stamp <= hist[0][0]:
+            return hist[0][1], hist[0][2], hist[0][3]
+        if stamp >= hist[-1][0]:
+            return hist[-1][1], hist[-1][2], hist[-1][3]
+        for (t0, x0, y0, w0), (t1, x1, y1, w1) in zip(hist, list(hist)[1:]):
+            if t0 <= stamp <= t1:
+                a = (stamp - t0) / max(1e-6, t1 - t0)
+                dw = (w1 - w0 + math.pi) % (2.0 * math.pi) - math.pi
+                return x0 + (x1 - x0) * a, y0 + (y1 - y0) * a, w0 + dw * a
+        return None
+
     def _publish_telemetry(self):
         st = self.state
         pos, quat, yaw = self.robot.pose()
@@ -508,6 +598,7 @@ class Simulator(threading.Thread):
         glim_valid = self.glim_pose is not None and max(0.0, float(self.data.time) - self.glim_stamp) <= 0.75
         estimate_pose = self.glim_pose if glim_valid else self.localizer.pose
         scan = self.localizer.last_scan
+        aligned = self._gt_at(self.glim_stamp) if self.glim_stamp is not None else None
         step = max(1, len(scan) // 140)
         scan_small = [[round(float(p[0]), 3), round(float(p[1]), 3)] for p in scan[::step]]
         score = self.scoring.evaluate(self.cargo)
@@ -543,7 +634,7 @@ class Simulator(threading.Thread):
             "sim_time": round(float(self.data.time), 2),
             "wall_time": round(time.monotonic() - self.wall_start, 1),
             "error": st.error,
-            "render_error": st.render_error,
+            "renderer": "mujoco-wasm+three",
             "robot": {
                 "gt": [round(float(gt[0]), 3), round(float(gt[1]), 3), round(float((gt[2] + math.pi) % (2 * math.pi) - math.pi), 3)],
                 "est": [round(float(estimate_pose[0]), 3), round(float(estimate_pose[1]), 3), round(float((estimate_pose[2] + math.pi) % (2 * math.pi) - math.pi), 3)],
@@ -573,10 +664,23 @@ class Simulator(threading.Thread):
                 "glim_valid": glim_valid,
                 "control_source": "manual" if self.mode == "manual" else "glim" if glim_valid else "stopped",
                 "glim_latency_ms": None if self.glim_stamp is None else round(max(0.0, self.data.time - self.glim_stamp) * 1000.0, 1),
-                "glim_error": None if self.glim_pose is None else round(float(math.hypot(self.glim_pose[0] - gt[0], self.glim_pose[1] - gt[1])), 4),
-                "glim_yaw_error": None if self.glim_pose is None else round(float(abs((self.glim_pose[2] - gt[2] + math.pi) % (2 * math.pi) - math.pi)), 4),
+                "glim_error": None if self.glim_pose is None or aligned is None else round(float(math.hypot(self.glim_pose[0] - aligned[0], self.glim_pose[1] - aligned[1])), 4),
+                "glim_yaw_error": None if self.glim_pose is None or aligned is None else round(float(abs((self.glim_pose[2] - aligned[2] + math.pi) % (2 * math.pi) - math.pi)), 4),
+                "glim_error_live": None if self.glim_pose is None else round(float(math.hypot(self.glim_pose[0] - gt[0], self.glim_pose[1] - gt[1])), 4),
+                "glim_yaw_error_live": None if self.glim_pose is None else round(float(abs((self.glim_pose[2] - gt[2] + math.pi) % (2 * math.pi) - math.pi)), 4),
+                "glim_aligned": aligned is not None,
             },
             "cargo": self.cargo.snapshot(),
+            "arms": [
+                {
+                    "side": arm.side,
+                    "mode": arm.mode,
+                    "cup": [round(float(v), 3) for v in self.arms.cup_world(arm.side)],
+                    "joints": [round(float(v), 3) for v in self.arms.joints(arm.side)],
+                    "reached": bool(self.arms.is_reached(arm.side, 0.08)),
+                }
+                for arm in self.arms.arms.values()
+            ],
             "decision": mission_t,
             "score": score,
             "path": path,
@@ -652,41 +756,59 @@ class Handler(BaseHTTPRequestHandler):
             with self.state.lock:
                 data = self.state.telemetry
             return self._json(data)
-        if path == "/frame.jpg":
-            with self.state.lock:
-                frame, fid = self.state.frame_jpeg, self.state.frame_id
-            if frame is None:
-                self.send_error(503, "waiting for first frame")
+        if path == "/scene.mjb":
+            accept = self.headers.get("Accept-Encoding", "")
+            gz = "gzip" in accept and bool(self.state.scene_gzip)
+            body = self.state.scene_gzip if gz else self.state.scene_bytes
+            if not body:
+                self.send_error(503, "scene binary is still compiling")
                 return
             self.send_response(200)
-            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Cache-Control", "no-cache")
+            if gz:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
+            self.send_header("X-Scene-Version", str(self.state.scene_version))
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/api/pose":
+            with self.state.pose_lock:
+                body = self.state.pose_packet
+            if not body:
+                self.send_error(503, "waiting for first pose")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Frame-Id", str(fid))
-            self.send_header("Content-Length", str(len(frame)))
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(frame)
+            self.wfile.write(body)
             return
-        if path == "/stream.mjpg":
-            self.send_response(200)
-            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=sdogframe")
-            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
-            self.send_header("Pragma", "no-cache")
-            self.end_headers()
-            last = -1
-            try:
-                while not self.state.stop.is_set():
-                    with self.state.lock:
-                        frame, fid = self.state.frame_jpeg, self.state.frame_id
-                    if frame is not None and fid != last:
-                        self.wfile.write(
-                            b"--sdogframe\r\nContent-Type: image/jpeg\r\nContent-Length: "
-                            + str(len(frame)).encode() + b"\r\n\r\n" + frame + b"\r\n")
-                        self.wfile.flush()
-                        last = fid
-                    time.sleep(0.015)
-            except (BrokenPipeError, ConnectionResetError, OSError):
+        if path.startswith("/static/"):
+            rel = path[len("/static/"):]
+            if not rel or ".." in rel or rel.startswith("/"):
+                self.send_error(404)
                 return
-            return
+            target = (WEB / rel).resolve()
+            try:
+                target.relative_to(WEB.resolve())
+            except ValueError:
+                self.send_error(404)
+                return
+            ext = target.suffix.lower()
+            content_type = {
+                ".js": "application/javascript; charset=utf-8",
+                ".mjs": "application/javascript; charset=utf-8",
+                ".css": "text/css; charset=utf-8",
+                ".wasm": "application/wasm",
+                ".map": "application/json; charset=utf-8",
+                ".html": "text/html; charset=utf-8",
+                ".json": "application/json; charset=utf-8",
+            }.get(ext) or mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+            return self._file(target, content_type)
         self.send_error(404)
 
     def do_POST(self):
@@ -715,7 +837,6 @@ class Handler(BaseHTTPRequestHandler):
                     self.state.paused = True
                 elif action == "resume":
                     self.state.paused = False
-                    self.state.render_dirty = True
                 elif action == "reset":
                     self.state.reset_requested = True
                     self.state.paused = False
@@ -792,7 +913,12 @@ def main():
     parser.add_argument("--no-autostart", action="store_true")
     parser.add_argument("--no-open", action="store_true")
     args = parser.parse_args()
-    sources = (scene_builder.FIELD, scene_builder.ROBOT, pathlib.Path(scene_builder.__file__))
+    sources = (
+        scene_builder.FIELD,
+        scene_builder.ROBOT,
+        pathlib.Path(scene_builder.__file__),
+        pathlib.Path(__file__).with_name("config.py"),
+    )
     if not SCENE.exists() or SCENE.stat().st_mtime < max(p.stat().st_mtime for p in sources):
         scene_builder.build()
     state = SimState()
@@ -807,6 +933,12 @@ def main():
     url = f"http://{args.host}:{args.port}/"
     print(f"[sim] ROBOCON 2027 simulator ready: {url}", flush=True)
     print(f"[sim] policy: {POLICY}", flush=True)
+    if not (WEB / "vendor/mujoco/mujoco.wasm").is_file():
+        print(
+            "[sim] warning: browser vendor assets are missing; "
+            "run ./scripts/vendor_web_assets.sh",
+            flush=True,
+        )
     if not args.no_open:
         try:
             import webbrowser

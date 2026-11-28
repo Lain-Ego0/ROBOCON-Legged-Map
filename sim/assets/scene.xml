@@ -24,7 +24,7 @@
     <map fogstart="22" fogend="70" />
   </visual>
   <asset>
-  
+
     <texture name="skybox" type="skybox" builtin="gradient" rgb1="0.30 0.50 0.72" rgb2="0.015 0.035 0.09" width="512" height="3072" />
     <texture name="terrain_checker" type="2d" builtin="checker" mark="edge" rgb1="0.045 0.065 0.10" rgb2="0.075 0.11 0.16" markrgb="0.20 0.30 0.42" width="300" height="300" />
     <material name="terrain_material" texture="terrain_checker" texuniform="true" texrepeat="5 5" reflectance="0.15" />
@@ -82,7 +82,7 @@
     <mesh name="FL_calf_col" file="FL_calf.obj"/>
     <mesh name="FL_foot_vis" file="FL_foot.obj"/>
     <mesh name="FL_foot_col" file="FL_foot.obj"/>
-  
+
   </asset>
     <worldbody>
     <light pos="0 0 8" directional="true" dir="0 0 -1" />
@@ -496,7 +496,7 @@
      <geom name="limit_frame_beam_mid"     type="box" size="0.02 0.42 0.02"   pos="1.00 -2.02 0.31"  rgba="1.0 0.7 0.0 1" friction="0.8 0.005 0.0001"/>
     <geom name="limit_frame_mid_pillar_0" type="box" size="0.02 0.02 0.145" pos="1.00  -1.6 0.145" rgba="1.0 0.7 0.0 1" friction="0.8 0.005 0.0001"/>
     <geom name="limit_frame_mid_pillar_1" type="box" size="0.02 0.02 0.145" pos="1.00 -2.44 0.145" rgba="1.0 0.7 0.0 1" friction="0.8 0.005 0.0001"/>
-    
+
     <!-- ===== 镜像 L 形绕桩区（整体偏移 +6.0, -2.0） ===== -->
     <!-- 水平向 -X 共 4 桩，竖直向 +Y 额外 2 桩，总 6 桩 -->
     <!-- 桩径 100mm，桩高 100mm，中心距 900mm -->
@@ -1584,16 +1584,109 @@
         </body>
       </body>
 
+
+
+    <body name="arm_L_mount" pos="0.05 0.1200 0.08">
+      <joint name="arm_L_yaw" type="hinge" axis="0 0 1" limited="true" range="-2.8 2.8"
+             armature="0.012" damping="0.06" frictionloss="0.01"/>
+      <inertial pos="0 0 0" mass="0.030" diaginertia="0.00002 0.00002 0.00002"/>
+      <geom name="arm_L_mount_geom" type="cylinder" size="0.028 0.015"
+            rgba="0.15 0.17 0.21 1" contype="8" conaffinity="5"/>
+      <body name="arm_L_upper" pos="0 0 0">
+        <joint name="arm_L_shoulder" type="hinge" axis="0 1 0" limited="true" range="-1.8 1.8"
+               armature="0.012" damping="0.05" frictionloss="0.01"/>
+        <inertial pos="0.1600 0 0" mass="0.100" diaginertia="0.00008 0.0009 0.0009"/>
+        <geom name="arm_L_upper_geom" type="capsule"
+              fromto="0 0 0 0.3200 0 0" size="0.018"
+              rgba="0.70 0.74 0.80 1" contype="8" conaffinity="5"/>
+        <geom name="arm_L_shoulder_geom" type="sphere" size="0.032"
+              rgba="0.12 0.14 0.17 1" contype="8" conaffinity="5"/>
+        <body name="arm_L_fore" pos="0.3200 0 0">
+          <joint name="arm_L_elbow" type="hinge" axis="0 1 0" limited="true" range="-2.5 2.5"
+                 armature="0.010" damping="0.04" frictionloss="0.01"/>
+          <inertial pos="0.1500 0 0" mass="0.060" diaginertia="0.00004 0.00045 0.00045"/>
+          <geom name="arm_L_fore_geom" type="capsule"
+                fromto="0 0 0 0.3000 0 0" size="0.014"
+                rgba="0.76 0.80 0.86 1" contype="8" conaffinity="5"/>
+          <geom name="arm_L_elbow_geom" type="sphere" size="0.030"
+                rgba="0.12 0.14 0.17 1" contype="8" conaffinity="5"/>
+          <body name="arm_L_wrist" pos="0.3000 0 0">
+            <joint name="arm_L_wrist_joint" type="hinge" axis="0 1 0" limited="true"
+                   range="-2.5 2.5" armature="0.008" damping="0.03" frictionloss="0.005"/>
+            <inertial pos="0 0 -0.02" mass="0.040" diaginertia="0.00002 0.00002 0.00002"/>
+            <geom name="arm_L_wrist_geom" type="sphere" size="0.028"
+                  rgba="0.12 0.14 0.17 1" contype="8" conaffinity="5"/>
+            <!-- Vacuum tool: the stem keeps the forearm above the box top. -->
+            <geom name="arm_L_cup_base_geom" type="cylinder" size="0.032 0.010"
+                  pos="0 0 -0.016" rgba="0.10 0.11 0.13 1" contype="8" conaffinity="5"/>
+            <geom name="arm_L_cup_rim_geom" type="cylinder" size="0.042 0.007"
+                  pos="0 0 -0.038" rgba="0.035 0.040 0.045 1" contype="8" conaffinity="5"/>
+            <geom name="arm_L_cup_stem_geom" type="cylinder" size="0.012 0.058"
+                  pos="0 0 -0.104" rgba="0.20 0.22 0.25 1" contype="8" conaffinity="5"/>
+            <geom name="arm_L_cup_bellows_geom" type="cylinder" size="0.020 0.018"
+                  pos="0 0 -0.164" rgba="0.12 0.13 0.15 1" contype="8" conaffinity="5"/>
+            <site name="arm_L_cup_site" pos="0 0 -0.1800" size="0.008"
+                  rgba="0 0 0 0"/>
+          </body>
+        </body>
+      </body>
     </body>
-  
-    <body name="block_0" pos="9.3 -1.5 0.101"><freejoint name="block_0_joint"/><geom name="block_0_geom" type="box" size="0.1 0.1 0.1" rgba="0.16 0.78 0.42 1" mass="0.3" friction="2.0 0.05 0.001" contype="4" conaffinity="4"/></body>
-    <body name="block_1" pos="9.3 -0.5 0.101"><freejoint name="block_1_joint"/><geom name="block_1_geom" type="box" size="0.1 0.1 0.1" rgba="0.62 0.68 0.76 1" mass="0.3" friction="2.0 0.05 0.001" contype="4" conaffinity="4"/></body>
-    <body name="block_2" pos="9.3 0.5 0.101"><freejoint name="block_2_joint"/><geom name="block_2_geom" type="box" size="0.1 0.1 0.1" rgba="0.20 0.50 0.96 1" mass="0.3" friction="2.0 0.05 0.001" contype="4" conaffinity="4"/></body>
-    <body name="block_3" pos="9.3 1.5 0.101"><freejoint name="block_3_joint"/><geom name="block_3_geom" type="box" size="0.1 0.1 0.1" rgba="0.94 0.28 0.30 1" mass="0.3" friction="2.0 0.05 0.001" contype="4" conaffinity="4"/></body>
-    <body name="block_4" pos="10.3 -1.5 0.101"><freejoint name="block_4_joint"/><geom name="block_4_geom" type="box" size="0.1 0.1 0.1" rgba="0.94 0.28 0.30 1" mass="0.3" friction="2.0 0.05 0.001" contype="4" conaffinity="4"/></body>
-    <body name="block_5" pos="10.3 -0.5 0.101"><freejoint name="block_5_joint"/><geom name="block_5_geom" type="box" size="0.1 0.1 0.1" rgba="0.20 0.50 0.96 1" mass="0.3" friction="2.0 0.05 0.001" contype="4" conaffinity="4"/></body>
-    <body name="block_6" pos="10.3 0.5 0.101"><freejoint name="block_6_joint"/><geom name="block_6_geom" type="box" size="0.1 0.1 0.1" rgba="0.62 0.68 0.76 1" mass="0.3" friction="2.0 0.05 0.001" contype="4" conaffinity="4"/></body>
-    <body name="block_7" pos="10.3 1.5 0.101"><freejoint name="block_7_joint"/><geom name="block_7_geom" type="box" size="0.1 0.1 0.1" rgba="0.16 0.78 0.42 1" mass="0.3" friction="2.0 0.05 0.001" contype="4" conaffinity="4"/></body>
+
+    <body name="arm_R_mount" pos="0.05 -0.1200 0.08">
+      <joint name="arm_R_yaw" type="hinge" axis="0 0 1" limited="true" range="-2.8 2.8"
+             armature="0.012" damping="0.06" frictionloss="0.01"/>
+      <inertial pos="0 0 0" mass="0.030" diaginertia="0.00002 0.00002 0.00002"/>
+      <geom name="arm_R_mount_geom" type="cylinder" size="0.028 0.015"
+            rgba="0.15 0.17 0.21 1" contype="8" conaffinity="5"/>
+      <body name="arm_R_upper" pos="0 0 0">
+        <joint name="arm_R_shoulder" type="hinge" axis="0 1 0" limited="true" range="-1.8 1.8"
+               armature="0.012" damping="0.05" frictionloss="0.01"/>
+        <inertial pos="0.1600 0 0" mass="0.100" diaginertia="0.00008 0.0009 0.0009"/>
+        <geom name="arm_R_upper_geom" type="capsule"
+              fromto="0 0 0 0.3200 0 0" size="0.018"
+              rgba="0.70 0.74 0.80 1" contype="8" conaffinity="5"/>
+        <geom name="arm_R_shoulder_geom" type="sphere" size="0.032"
+              rgba="0.12 0.14 0.17 1" contype="8" conaffinity="5"/>
+        <body name="arm_R_fore" pos="0.3200 0 0">
+          <joint name="arm_R_elbow" type="hinge" axis="0 1 0" limited="true" range="-2.5 2.5"
+                 armature="0.010" damping="0.04" frictionloss="0.01"/>
+          <inertial pos="0.1500 0 0" mass="0.060" diaginertia="0.00004 0.00045 0.00045"/>
+          <geom name="arm_R_fore_geom" type="capsule"
+                fromto="0 0 0 0.3000 0 0" size="0.014"
+                rgba="0.76 0.80 0.86 1" contype="8" conaffinity="5"/>
+          <geom name="arm_R_elbow_geom" type="sphere" size="0.030"
+                rgba="0.12 0.14 0.17 1" contype="8" conaffinity="5"/>
+          <body name="arm_R_wrist" pos="0.3000 0 0">
+            <joint name="arm_R_wrist_joint" type="hinge" axis="0 1 0" limited="true"
+                   range="-2.5 2.5" armature="0.008" damping="0.03" frictionloss="0.005"/>
+            <inertial pos="0 0 -0.02" mass="0.040" diaginertia="0.00002 0.00002 0.00002"/>
+            <geom name="arm_R_wrist_geom" type="sphere" size="0.028"
+                  rgba="0.12 0.14 0.17 1" contype="8" conaffinity="5"/>
+            <!-- Vacuum tool: the stem keeps the forearm above the box top. -->
+            <geom name="arm_R_cup_base_geom" type="cylinder" size="0.032 0.010"
+                  pos="0 0 -0.016" rgba="0.10 0.11 0.13 1" contype="8" conaffinity="5"/>
+            <geom name="arm_R_cup_rim_geom" type="cylinder" size="0.042 0.007"
+                  pos="0 0 -0.038" rgba="0.035 0.040 0.045 1" contype="8" conaffinity="5"/>
+            <geom name="arm_R_cup_stem_geom" type="cylinder" size="0.012 0.058"
+                  pos="0 0 -0.104" rgba="0.20 0.22 0.25 1" contype="8" conaffinity="5"/>
+            <geom name="arm_R_cup_bellows_geom" type="cylinder" size="0.020 0.018"
+                  pos="0 0 -0.164" rgba="0.12 0.13 0.15 1" contype="8" conaffinity="5"/>
+            <site name="arm_R_cup_site" pos="0 0 -0.1800" size="0.008"
+                  rgba="0 0 0 0"/>
+          </body>
+        </body>
+      </body>
+    </body>
+  </body>
+
+    <body name="block_0" pos="9.3 -1.5 0.101"><freejoint name="block_0_joint"/><geom name="block_0_geom" type="box" size="0.1 0.1 0.1" rgba="0.16 0.78 0.42 1" mass="0.300" friction="1.2 0.02 0.001" contype="5" conaffinity="15"/></body>
+    <body name="block_1" pos="9.3 -0.5 0.101"><freejoint name="block_1_joint"/><geom name="block_1_geom" type="box" size="0.1 0.1 0.1" rgba="0.62 0.68 0.76 1" mass="0.300" friction="1.2 0.02 0.001" contype="5" conaffinity="15"/></body>
+    <body name="block_2" pos="9.3 0.5 0.101"><freejoint name="block_2_joint"/><geom name="block_2_geom" type="box" size="0.1 0.1 0.1" rgba="0.20 0.50 0.96 1" mass="0.300" friction="1.2 0.02 0.001" contype="5" conaffinity="15"/></body>
+    <body name="block_3" pos="9.3 1.5 0.101"><freejoint name="block_3_joint"/><geom name="block_3_geom" type="box" size="0.1 0.1 0.1" rgba="0.94 0.28 0.30 1" mass="0.300" friction="1.2 0.02 0.001" contype="5" conaffinity="15"/></body>
+    <body name="block_4" pos="10.3 -1.5 0.101"><freejoint name="block_4_joint"/><geom name="block_4_geom" type="box" size="0.1 0.1 0.1" rgba="0.94 0.28 0.30 1" mass="0.300" friction="1.2 0.02 0.001" contype="5" conaffinity="15"/></body>
+    <body name="block_5" pos="10.3 -0.5 0.101"><freejoint name="block_5_joint"/><geom name="block_5_geom" type="box" size="0.1 0.1 0.1" rgba="0.20 0.50 0.96 1" mass="0.300" friction="1.2 0.02 0.001" contype="5" conaffinity="15"/></body>
+    <body name="block_6" pos="10.3 0.5 0.101"><freejoint name="block_6_joint"/><geom name="block_6_geom" type="box" size="0.1 0.1 0.1" rgba="0.62 0.68 0.76 1" mass="0.300" friction="1.2 0.02 0.001" contype="5" conaffinity="15"/></body>
+    <body name="block_7" pos="10.3 1.5 0.101"><freejoint name="block_7_joint"/><geom name="block_7_geom" type="box" size="0.1 0.1 0.1" rgba="0.16 0.78 0.42 1" mass="0.300" friction="1.2 0.02 0.001" contype="5" conaffinity="15"/></body>
   </worldbody>
 <actuator>
     <motor name="FL_hip"    joint="FL_hip_joint"/>
@@ -1608,6 +1701,30 @@
     <motor name="RR_hip"    joint="RR_hip_joint"/>
     <motor name="RR_thigh"  joint="RR_thigh_joint"/>
     <motor name="RR_calf"   joint="RR_calf_joint"/>
-  </actuator>
+
+    <position name="arm_L_yaw" joint="arm_L_yaw" kp="45" kv="4" ctrlrange="-2.8 2.8" forcerange="-18 18"/>
+    <position name="arm_L_shoulder" joint="arm_L_shoulder" kp="90" kv="7" ctrlrange="-1.8 1.8" forcerange="-25 25"/>
+    <position name="arm_L_elbow" joint="arm_L_elbow" kp="70" kv="6" ctrlrange="-2.5 2.5" forcerange="-20 20"/>
+    <position name="arm_L_wrist" joint="arm_L_wrist_joint" kp="30" kv="3" ctrlrange="-2.5 2.5" forcerange="-10 10"/>
+    <position name="arm_R_yaw" joint="arm_R_yaw" kp="45" kv="4" ctrlrange="-2.8 2.8" forcerange="-18 18"/>
+    <position name="arm_R_shoulder" joint="arm_R_shoulder" kp="90" kv="7" ctrlrange="-1.8 1.8" forcerange="-25 25"/>
+    <position name="arm_R_elbow" joint="arm_R_elbow" kp="70" kv="6" ctrlrange="-2.5 2.5" forcerange="-20 20"/>
+    <position name="arm_R_wrist" joint="arm_R_wrist_joint" kp="30" kv="3" ctrlrange="-2.5 2.5" forcerange="-10 10"/></actuator>
 <sensor><accelerometer name="imu_accel" site="imu_lidar_site"/><gyro name="imu_gyro" site="imu_lidar_site"/></sensor>
+<equality>    <weld name="grasp_L_0" body1="arm_L_wrist" body2="block_0" active="false" solref="0.002 1" solimp="0.98 0.999 0.0001"/>
+    <weld name="grasp_L_1" body1="arm_L_wrist" body2="block_1" active="false" solref="0.002 1" solimp="0.98 0.999 0.0001"/>
+    <weld name="grasp_L_2" body1="arm_L_wrist" body2="block_2" active="false" solref="0.002 1" solimp="0.98 0.999 0.0001"/>
+    <weld name="grasp_L_3" body1="arm_L_wrist" body2="block_3" active="false" solref="0.002 1" solimp="0.98 0.999 0.0001"/>
+    <weld name="grasp_L_4" body1="arm_L_wrist" body2="block_4" active="false" solref="0.002 1" solimp="0.98 0.999 0.0001"/>
+    <weld name="grasp_L_5" body1="arm_L_wrist" body2="block_5" active="false" solref="0.002 1" solimp="0.98 0.999 0.0001"/>
+    <weld name="grasp_L_6" body1="arm_L_wrist" body2="block_6" active="false" solref="0.002 1" solimp="0.98 0.999 0.0001"/>
+    <weld name="grasp_L_7" body1="arm_L_wrist" body2="block_7" active="false" solref="0.002 1" solimp="0.98 0.999 0.0001"/>
+    <weld name="grasp_R_0" body1="arm_R_wrist" body2="block_0" active="false" solref="0.002 1" solimp="0.98 0.999 0.0001"/>
+    <weld name="grasp_R_1" body1="arm_R_wrist" body2="block_1" active="false" solref="0.002 1" solimp="0.98 0.999 0.0001"/>
+    <weld name="grasp_R_2" body1="arm_R_wrist" body2="block_2" active="false" solref="0.002 1" solimp="0.98 0.999 0.0001"/>
+    <weld name="grasp_R_3" body1="arm_R_wrist" body2="block_3" active="false" solref="0.002 1" solimp="0.98 0.999 0.0001"/>
+    <weld name="grasp_R_4" body1="arm_R_wrist" body2="block_4" active="false" solref="0.002 1" solimp="0.98 0.999 0.0001"/>
+    <weld name="grasp_R_5" body1="arm_R_wrist" body2="block_5" active="false" solref="0.002 1" solimp="0.98 0.999 0.0001"/>
+    <weld name="grasp_R_6" body1="arm_R_wrist" body2="block_6" active="false" solref="0.002 1" solimp="0.98 0.999 0.0001"/>
+    <weld name="grasp_R_7" body1="arm_R_wrist" body2="block_7" active="false" solref="0.002 1" solimp="0.98 0.999 0.0001"/></equality>
 </mujoco>
