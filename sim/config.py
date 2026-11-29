@@ -100,6 +100,7 @@ ARM_PLACE_STAND_OFFSET = 0.46
 ARM_PLACE_SIDE_OFFSET = 0.28
 ARM_REACH_TOLERANCE = 0.03
 ARM_HOVER_HEIGHT = 0.16
+ARM_RETRACT_LIFT = 0.14            # 落箱后先竖直抬起的距离，避免横向扫落顶层箱体
 
 # Policy command envelope (m/s, m/s, rad/s).
 CMD_LIMITS = (1.15, 0.55, 1.20)
@@ -113,10 +114,11 @@ FINE_SPEED = 0.34
 # sensor-load tests.
 LIDAR3D_CHANNELS = 16
 LIDAR3D_SCAN_HZ = 10.0
-LIDAR3D_PROFILE = os.environ.get("ROBOCON_LIDAR_PROFILE", "balanced").strip().lower()
+LIDAR3D_PROFILE = os.environ.get("ROBOCON_LIDAR_PROFILE", "realtime").strip().lower()
 LIDAR3D_RAY_BUDGETS = {
-    "realtime": 16_000,
-    "balanced": 20_000,
+    # 每条扫描的射线数；默认档要在本机维持 50 Hz 控制步（≈1.0 仿真秒/秒）。
+    "realtime": 4_000,
+    "balanced": 8_000,
     "high_fidelity": 70_400,
 }
 if LIDAR3D_PROFILE not in LIDAR3D_RAY_BUDGETS:

@@ -407,7 +407,7 @@ class DeliverTask:
                 cargo = self.m.cargo.release(self.category, self.side)
                 if cargo is not None:
                     self.placed += 1
-                self.m.arms.stow(self.side)
+                self.m.arms.retract(self.side)
                 if cargo is not None:
                     self.m.log(
                         f"箱体落位 #{cargo.index} · {CATEGORY_ZH[self.category]} "

@@ -510,6 +510,9 @@ class LidarScanner3D:
         self.slice_index = 0
         self.sample_index = 0
         self.scan_start = None
+        self.scan_directions = None
+        self.point_parts: list[np.ndarray] = []
+        self.point_times: list[np.ndarray] = []
         self.points: list[tuple[float, float, float, float]] = []
         base_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "base_link")
         self.robot_bodies = set()
@@ -525,31 +528,38 @@ class LidarScanner3D:
         self.sample_index = 0
         self.scan_start = None
         self.points.clear()
+        self.point_parts.clear()
+        self.point_times.clear()
+        self.scan_directions = None
 
-    def capture_step(self, stamp: float):
-        if self.scan_start is None:
-            self.scan_start = stamp
-        origin = self.data.site_xpos[self.site_id].copy()
-        rotation = self.data.site_xmat[self.site_id].reshape(3, 3).copy()
-        # A golden-ratio sequence avoids repeating the same azimuth grid
-        # every revolution while retaining deterministic replay. Numpy keeps
-        # direction generation out of the per-ray Python loop.
-        sample_indices = self.sample_index + np.arange(self.azimuths_per_step, dtype=np.float64)
-        phases = (sample_indices * self.azimuth_ratio) % 1.0
+    def _begin_scan(self, stamp: float) -> None:
+        """一次扫描开始：整圈方位角方向只算一次，各物理子步只取自己那一段。"""
+        self.scan_start = stamp
+        indices = self.sample_index + np.arange(self.azimuth_slices, dtype=np.float64)
+        phases = (indices * self.azimuth_ratio) % 1.0
         azimuths = 2.0 * math.pi * phases
         elevations = self.elevations[None, :]
         cos_elevations = np.cos(elevations)
-        local_directions = np.stack(
+        self.scan_directions = np.stack(
             (
                 cos_elevations * np.cos(azimuths[:, None]),
                 cos_elevations * np.sin(azimuths[:, None]),
-                np.broadcast_to(np.sin(elevations), (self.azimuths_per_step, self.channels)),
+                np.broadcast_to(np.sin(elevations), (self.azimuth_slices, self.channels)),
             ),
             axis=-1,
         )
-        self.sample_index += self.azimuths_per_step
+        self.sample_index += self.azimuth_slices
+        self.slice_index = 0
+        self.point_parts = []
+        self.point_times = []
 
-        flat_local = local_directions.reshape(-1, 3)
+    def capture_step(self, stamp: float):
+        if self.scan_start is None:
+            self._begin_scan(stamp)
+        origin = self.data.site_xpos[self.site_id].copy()
+        rotation = self.data.site_xmat[self.site_id].reshape(3, 3).copy()
+        upper = self.slice_index + self.azimuths_per_step
+        flat_local = self.scan_directions[self.slice_index:upper].reshape(-1, 3)
         flat_world = (rotation @ flat_local.T).T
         geom_ids = np.full(len(flat_world), -1, dtype=np.int32)
         distances = np.full(len(flat_world), -1.0, dtype=np.float64)
@@ -570,19 +580,19 @@ class LidarScanner3D:
         valid = (distances >= 0.12) & (distances < self.max_range)
         if np.any(valid):
             noisy_distances = distances[valid] + self.rng.normal(0.0, self.noise_std, int(valid.sum()))
-            local_points = flat_local[valid] * noisy_distances[:, None]
-            point_time = stamp - self.scan_start
-            self.points.extend(
-                (float(point[0]), float(point[1]), float(point[2]), point_time)
-                for point in local_points
-            )
-        self.slice_index += self.azimuths_per_step
+            self.point_parts.append(flat_local[valid] * noisy_distances[:, None])
+            self.point_times.append(np.full(int(valid.sum()), stamp - self.scan_start))
+        self.slice_index = upper
         if self.slice_index < self.azimuth_slices:
             return None
-        result = (self.scan_start, np.asarray(self.points, dtype=np.float64), stamp)
-        self.slice_index = 0
+        local_points = np.concatenate(self.point_parts, axis=0) if self.point_parts else np.zeros((0, 3))
+        times = np.concatenate(self.point_times, axis=0) if self.point_times else np.zeros((0,))
+        result = (self.scan_start, np.column_stack((local_points, times)), stamp)
         self.scan_start = None
-        self.points = []
+        self.scan_directions = None
+        self.slice_index = 0
+        self.point_parts = []
+        self.point_times = []
         return result
 
 

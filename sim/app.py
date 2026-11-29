@@ -211,6 +211,10 @@ class Simulator(threading.Thread):
         self.gt_history: deque = deque(maxlen=600)
         self.wall_start = time.monotonic()
         self.tour: ObstacleTour | None = None
+        self.tick_durations: deque = deque(maxlen=400)
+        self.tick_overruns = 0
+        self.control_hz = 0.0
+        self.last_rate_report = 0.0
 
     # ------------------------------------------------------------------ setup
     def load(self):
@@ -448,7 +452,14 @@ class Simulator(threading.Thread):
                     continue
                 if now - next_tick > 0.12:
                     next_tick = now
+                tick_started = time.perf_counter()
                 self._tick(dt)
+                tick_elapsed = time.perf_counter() - tick_started
+                self.tick_durations.append(tick_elapsed)
+                if tick_elapsed > dt:
+                    self.tick_overruns += 1
+                if len(self.tick_durations) >= 50:
+                    self.control_hz = 1.0 / (sum(self.tick_durations) / len(self.tick_durations))
                 next_tick += dt
         except Exception as exc:  # noqa: BLE001
             import traceback
@@ -507,13 +518,12 @@ class Simulator(threading.Thread):
         cmd[0] = float(np.clip(cmd[0], -CMD_LIMITS[0], CMD_LIMITS[0]))
         cmd[1] = float(np.clip(cmd[1], -CMD_LIMITS[1], CMD_LIMITS[1]))
         cmd[2] = float(np.clip(cmd[2], -CMD_LIMITS[2], CMD_LIMITS[2]))
-        def _pre_step():
-            base_pos, base_quat, _ = self.robot.pose()
-            self.arms.step(self.model.opt.timestep, base_pos, base_quat)
+        # 机械臂用控制步时钟推进（50 Hz）；位置执行器在每个物理子步内保持目标。
+        base_pos, base_quat, _ = self.robot.pose()
+        self.arms.step(dt, base_pos, base_quat)
 
         self.robot.infer_step(
             cmd,
-            pre_step=_pre_step,
             post_step=self._capture_slam_sensors,
         )
         for record in self.glim_bridge.drain_poses():
@@ -633,6 +643,8 @@ class Simulator(threading.Thread):
             "layout_confirmed": st.layout_confirmed,
             "sim_time": round(float(self.data.time), 2),
             "wall_time": round(time.monotonic() - self.wall_start, 1),
+            "control_hz": round(float(self.control_hz), 1),
+            "control_overruns": int(self.tick_overruns),
             "error": st.error,
             "renderer": "mujoco-wasm+three",
             "robot": {

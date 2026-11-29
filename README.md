@@ -33,6 +33,12 @@ GLIM、策略推理和点云处理均使用 CPU，不需要 NVIDIA 驱动或 CUD
 
 `sim/app.py` 运行 MuJoCo 主循环和 HTTP 服务；`sim/robot.py` 执行策略推理；`sim/arms.py` 解算左右两套四关节机械臂的关节角并驱动位置执行器；`sim/cargo.py` 管理物资吸附、携带、释放和叠放；`sim/mission.py` 管理任务状态机与计分；`sim/planning.py` 提供占据栅格、A* 和路径跟踪。
 
+### 控制与推理时钟
+
+物理与控制使用固定时钟推进：每 2 ms 一个物理步、10 个物理步构成一个控制步，因此控制步与策略推理严格为 50 Hz 仿真时间，与浏览器渲染帧率无关（浏览器只按位姿包插值显示）。`sim/app.py` 的 `control_hz` 与 `control_overruns` 会写入遥测，可直接在页面或 `/api/state` 查看实际控制节拍。
+
+默认 Lidar 档位改为 `realtime`（每帧 4000 条射线），使整机仿真在本机保持 50 Hz 实时；`ROBOCON_LIDAR_PROFILE=balanced`（8000）或 `high_fidelity`（70400）可按需提高点云密度并接受降速，也可用 `ROBOCON_LIDAR_RAYS_PER_SCAN` 直接指定。
+
 ### 渲染与场景
 
 `sim/web/viewer.js` 在浏览器中加载 `@mujoco/mujoco` 的 WASM 绑定和 `/scene.mjb`（服务端由 `sim/assets/scene.xml` 编译），收到 `/api/pose` 的二进制位姿后调用 `mj_kinematics`，再用 Three.js 按 `geom_xpos/xmat` 更新所有动态几何。静态场地几何合并为一次 draw call，机器人/物资/机械臂保持独立网格；材质使用 PBR、方向光阴影、环境反射和程序化纸箱/地面贴图。原 EGL + MJPEG 渲染线程已移除，因此服务端不需要 EGL、GPU 或 X11。
@@ -71,11 +77,11 @@ node --check sim/web/viewer.js
 git diff --check
 ```
 
-任务赛全程录制（服务端 EGL 离屏渲染，1080p）：
+任务赛全程录制（服务端 EGL 离屏渲染，1080p；渲染在独立进程中运行，不占用控制线程的时钟）：
 
 ```bash
 MUJOCO_GL=egl ./scripts/with_project_env.sh python scripts/record_mission.py \
-  --out build/recordings/mission_1080p.mp4
+  --out build/recordings/mission_1080p.mp4 --fps 25
 ```
 
 GLIM CPU 动态库检查、MuJoCo 传感器回放和完整运行记录见[复现说明](sim/docs/reproduction.md)。回放脚本会加速仿真，不应用它单独判断实时吞吐能力。

@@ -21,6 +21,7 @@ from .config import (
     ARM_LINK_FORE,
     ARM_LINK_UPPER,
     ARM_READY_JOINTS,
+    ARM_RETRACT_LIFT,
     ARM_SHOULDER,
 )
 
@@ -180,6 +181,15 @@ class ArmController:
         arm.path = [final_cup + np.array([0.0, 0.0, ARM_HOVER_HEIGHT]), final_cup.copy()]
         arm.path_index = 0
 
+    def retract(self, side: int) -> None:
+        """落箱后先竖直抬起吸盘，到位后再收拢，避免横向扫落已放好的箱体。"""
+        arm = self.arms[side]
+        lift = self.cup_world(side) + np.array([0.0, 0.0, ARM_RETRACT_LIFT])
+        arm.mode = "retract"
+        arm.target_cup = lift
+        arm.path = [lift]
+        arm.path_index = 0
+
     def carry(self, side: int) -> None:
         arm = self.arms[side]
         arm.mode = "carry"
@@ -205,6 +215,12 @@ class ArmController:
                 desired = self._ready_joints(arm)
             else:
                 desired = solve_arm_ik(base_pos, base_quat, target_cup, arm.side, arm.limits)
+            if arm.mode == "retract" and arm.target_cup is not None:
+                if float(np.linalg.norm(self.cup_world(arm.side) - arm.target_cup)) < 0.04:
+                    arm.mode = "stow"
+                    arm.path = []
+                    arm.target_cup = None
+                    desired = self._ready_joints(arm)
             max_step = ARM_JOINT_RATE * dt
             delta = np.clip(desired - arm.cmd_joints, -max_step, max_step)
             arm.cmd_joints += delta
