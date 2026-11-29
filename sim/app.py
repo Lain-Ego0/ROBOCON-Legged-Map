@@ -212,7 +212,8 @@ class Simulator(threading.Thread):
         self.last_reloc_attempt = -10.0
         self.lost_handled = False
         self._last_glim_pose: np.ndarray | None = None
-        self._glim_bad_since: float | None = None
+        self._glim_anchor: np.ndarray | None = None
+        self.glim_path: deque = deque(maxlen=600)
         self._glim_guard_reason: str | None = None
         self._glim_localizer_delta: float | None = None
         self.robot_cargo_contacts: list[str] = []
@@ -379,7 +380,8 @@ class Simulator(threading.Thread):
         self.glim_stamp = None
         self.glim_alignment = None
         self._last_glim_pose = None
-        self._glim_bad_since = None
+        self._glim_anchor = None
+        self.glim_path.clear()
         self._glim_guard_reason = None
         self._glim_localizer_delta = None
         self.robot_cargo_contacts = []
@@ -533,17 +535,22 @@ class Simulator(threading.Thread):
         self.robot_cargo_contacts = hits
 
     def _glim_guard(self) -> bool:
-        """Reject a locally consistent but globally wrong pose.
+        """Reject a locally consistent but globally wrong GLIM pose.
 
-        GLIM and the 2-D localizer can both look confident while being tens of
-        metres apart after a restart or a scan-match alias.  The controller
-        must stop instead of driving on that pose.  A large jump, an
-        out-of-field pose, or a persistent GLIM/localizer disagreement
-        invalidates GLIM until the next reset/relocalization.
+        Navigation is 3-D only: a pose outside the field, or a single-update
+        jump larger than the robot can physically travel, means GLIM has
+        re-anchored to a wrong place and the controller must stop.
+
+        The legacy 2-D range-inertial localizer is **not** used as a veto any
+        more.  It runs against a self-built submap of a long, feature-poor
+        arena (cargo boxes are invisible to it by design), so its along-wall
+        translation is unobservable and it drifts by metres while still
+        reporting TRACKING.  Comparing it with GLIM therefore produced alarms
+        that said "GLIM/2D inconsistent" when GLIM was centimetre-accurate.
+        Its distance is still published for diagnostics only.
         """
         if self.glim_pose is None:
             return False
-        now = float(self.data.time)
         x, y = float(self.glim_pose[0]), float(self.glim_pose[1])
         if not (-7.35 <= x <= 14.35 and -3.15 <= y <= 3.15):
             self._glim_guard_reason = f"GLIM 越界 ({x:.2f},{y:.2f})"
@@ -556,22 +563,9 @@ class Simulator(threading.Thread):
                 return False
         self._glim_localizer_delta = None
         if self.localizer.status in ("TRACKING", "DEGRADED") and self.localizer.inliers >= 20:
-            delta = float(np.linalg.norm(self.glim_pose[:2] - self.localizer.pose[:2]))
-            yaw_delta = abs((self.glim_pose[2] - self.localizer.pose[2] + math.pi) % (2 * math.pi) - math.pi)
-            self._glim_localizer_delta = delta
-            # The 2-D localizer can alias while GLIM is still accurate.
-            # Only a gross disagreement (or a pose jump/out-of-field pose)
-            # should veto the primary 3D estimate.
-            if delta > 3.0 or yaw_delta > 1.2:
-                if self._glim_bad_since is None:
-                    self._glim_bad_since = now
-                if now - self._glim_bad_since > 1.0:
-                    self._glim_guard_reason = (
-                        f"GLIM/2D 定位不一致 {delta:.2f} m / {math.degrees(yaw_delta):.0f}°"
-                    )
-                    return False
-            else:
-                self._glim_bad_since = None
+            # Diagnostic only: the 2-D estimate is a drifted shadow of GLIM.
+            self._glim_localizer_delta = float(
+                np.linalg.norm(self.glim_pose[:2] - self.localizer.pose[:2]))
         self._last_glim_pose = self.glim_pose.copy()
         self._glim_guard_reason = None
         return True
@@ -590,19 +584,18 @@ class Simulator(threading.Thread):
             with self.state.lock:
                 self.state.depth_jpeg = panel
         # A native GLIM restart gets a new generation.  Drop the stale pose and
-        # re-anchor the next estimate to the 2-D localizer instead of jumping
-        # the robot back to the spawn point.
+        # re-anchor the next estimate to the last accepted 3-D pose instead of
+        # jumping the robot back to the spawn point (or onto the drifted 2-D
+        # localizer).
         if self.glim_bridge.generation != self.glim_generation:
             self.glim_generation = self.glim_bridge.generation
             self.glim_pose = None
             self.glim_stamp = None
             self.glim_alignment = None
             self._last_glim_pose = None
-            self._glim_bad_since = None
             self._glim_guard_reason = None
         if st.relocalize_requested:
             self._last_glim_pose = None
-            self._glim_bad_since = None
             self._glim_guard_reason = None
         glim_age = math.inf if self.glim_stamp is None else max(0.0, float(self.data.time) - self.glim_stamp)
         glim_guard_ok = self._glim_guard()
@@ -647,16 +640,8 @@ class Simulator(threading.Thread):
         # 机械臂用控制步时钟推进（50 Hz）；位置执行器在每个物理子步内保持目标。
         base_pos, base_quat, _ = self.robot.pose()
         self.arms.step(dt, base_pos, base_quat)
-        # Keep a held box upright at its grasped heading while the arm yaw
-        # joint swings; refresh the weld offset every physics substep so the
-        # box does not visibly spin and snap back at the 50 Hz control rate.
-        self.cargo.sync_grasp_orientation()
 
-        self.robot.infer_step(
-            cmd,
-            pre_step=self.cargo.sync_grasp_orientation,
-            post_step=self._capture_slam_sensors,
-        )
+        self.robot.infer_step(cmd, post_step=self._capture_slam_sensors)
         self._record_robot_cargo_contacts()
         for record in self.glim_bridge.drain_poses():
             if record.get("generation") != self.glim_generation:
@@ -671,9 +656,13 @@ class Simulator(threading.Thread):
                 angle = -yaw_est
                 c, s = math.cos(angle), math.sin(angle)
                 aligned_xy = np.array([c * raw[0] - s * raw[1], s * raw[0] + c * raw[1]])
-                # The first pose is anchored to the spawn; a restarted estimator
-                # is anchored to the current 2-D localizer pose.
-                anchor = self.localizer.pose[:2]
+                # The first pose is anchored to the spawn.  A restarted
+                # estimator is anchored to the last accepted 3-D pose, never to
+                # the drifting 2-D localizer; the latter is only a last resort.
+                if self._glim_anchor is not None:
+                    anchor = self._glim_anchor[:2]
+                else:
+                    anchor = self.localizer.pose[:2]
                 self.glim_alignment = (angle, anchor[0] - aligned_xy[0], anchor[1] - aligned_xy[1])
             angle, tx, ty = self.glim_alignment
             c, s = math.cos(angle), math.sin(angle)
@@ -682,6 +671,11 @@ class Simulator(threading.Thread):
                 s * raw[0] + c * raw[1] + ty,
                 (yaw_est + angle + math.pi) % (2.0 * math.pi) - math.pi,
             ])
+            self._glim_anchor = self.glim_pose.copy()
+            if (not self.glim_path
+                    or math.hypot(self.glim_pose[0] - self.glim_path[-1][0],
+                                  self.glim_pose[1] - self.glim_path[-1][1]) > 0.12):
+                self.glim_path.append((float(self.glim_pose[0]), float(self.glim_pose[1])))
         pos, quat, yaw = self.robot.pose()
         gt = np.array([pos[0], pos[1], yaw], dtype=np.float64)
         self.gt_history.append((float(self.data.time), float(pos[0]), float(pos[1]), float(yaw)))
@@ -802,6 +796,7 @@ class Simulator(threading.Thread):
                 "mapped_points": sum(len(scan) for scan in self.localizer.mapper.scans),
                 "scan": scan_small,
                 "trajectory": [[round(float(x), 2), round(float(y), 2)] for x, y in self.localizer.trajectory[-240:]],
+                "glim_trajectory": [[round(float(x), 2), round(float(y), 2)] for x, y in list(self.glim_path)[-240:]],
                 "glim_status": self.glim_bridge.status(),
                 "glim_pose": None if self.glim_pose is None else [round(float(v), 4) for v in self.glim_pose],
                 "glim_stamp": self.glim_stamp,

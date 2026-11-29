@@ -56,7 +56,6 @@ class Cargo:
     deposited_zone: str | None = None
     deposited_full: bool = False
     stack_upper: bool = False
-    held_quat: np.ndarray | None = None  # world orientation frozen at grasp
 
 
 class CargoManager:
@@ -64,10 +63,13 @@ class CargoManager:
 
     Boxes are real dynamic bodies: the rule-book mass is 0.3 kg, and the
     collision masks let them collide with the robot, the field walls, the
-    floor and each other.  While a suction cup holds a box it follows the cup
-    kinematically; its collision stays active against other cargo, the floor
-    and walls; it is not made collision-free while held.  Releasing simply
-    clears the weld and restores the same normal collision set.
+    floor and each other.  While a suction cup holds a box the weld is rigid:
+    the box follows the cup's pose in **both** translation and rotation, so a
+    swing of the arm yaw joint visibly rotates the box, exactly like a cup
+    stuck to a rigid carton top.  Its collision stays active against other
+    cargo, the floor and walls; it is not made collision-free while held.
+    Releasing simply clears the weld and restores the same normal collision
+    set.
     """
 
     def __init__(self, model, data):
@@ -144,7 +146,6 @@ class CargoManager:
             c.deposited_zone = None
             c.deposited_full = False
             c.stack_upper = False
-            c.held_quat = None
             self.data.qpos[c.qpos_adr:c.qpos_adr + 3] = c.initial
             self.data.qpos[c.qpos_adr + 3:c.qpos_adr + 7] = [1.0, 0.0, 0.0, 0.0]
             self.data.qvel[c.dof_adr:c.dof_adr + 6] = 0.0
@@ -182,7 +183,15 @@ class CargoManager:
 
     # ------------------------------------------------------------------ arms
     def attach(self, cargo: Cargo, side: int) -> None:
-        """Weld the box to the actual cup pose without moving or snapping it."""
+        """Weld the box to the actual cup pose without moving or snapping it.
+
+        The weld keeps the relative transform measured at the instant of
+        contact, including the relative rotation, so from then on the box is
+        carried rigidly by the wrist: cup translation and cup orientation are
+        both transmitted.  The arm keeps the suction face vertical with
+        ``wrist = -(yaw + shoulder + elbow)``, so the box stays flat on the cup
+        and only yaws with the arm, which is what a real vacuum cup does.
+        """
         if cargo.side != 0 or not self.side_available(side):
             raise ValueError("cargo/arm is already occupied")
         eq = self.grasp_eq[(side, cargo.index)]
@@ -201,36 +210,11 @@ class CargoManager:
         self.data.eq_active[eq] = 1
         cargo.storage_departed = True
         cargo.side = side
-        cargo.held_quat = np.asarray(q2, dtype=np.float64).copy()
         self.grasp_active[cargo.index] = eq
         # The weld carries the box.  The box still collides with the robot,
         # arm links, other cargo, floor and walls; only the suction cup itself
         # is excluded because that contact is the grasp represented by the weld.
         self._collision(cargo, True, held=True)
-
-    def sync_grasp_orientation(self) -> None:
-        """Hold the box's world heading while the arm yaw joint swings.
-
-        The four-joint chain has no wrist-yaw axis, so moving from the pick pose
-        (arm yaw about 23 deg) to the carry pose (about 43 deg) rotates a rigidly
-        welded box by the same angle.  That is the "unreasonable spin" seen in
-        the viewer.  A bellows suction cup can swivel on the box top, so we keep
-        the weld's translational offset untouched and refresh only its rotational
-        offset each physics step: the box still follows the cup exactly, but
-        stays upright at the heading it had when it was grasped.
-        """
-        for cargo in self.cargo:
-            if cargo.side == 0 or cargo.held_quat is None:
-                continue
-            eq = self.grasp_active.get(cargo.index)
-            if eq is None:
-                continue
-            body = self.wrist_body[cargo.side]
-            q_wrist = np.asarray(self.data.xquat[body], dtype=np.float64)
-            rel = quat_mul(quat_conj(q_wrist), cargo.held_quat)
-            norm = float(np.linalg.norm(rel))
-            if norm > 1e-9:
-                self.model.eq_data[eq, 6:10] = rel / norm
 
     # --------------------------------------------------------------- delivery
     def zone_level(self, category: str) -> int:
@@ -258,7 +242,6 @@ class CargoManager:
         self._collision(cargo, True)
         self.data.qvel[cargo.dof_adr:cargo.dof_adr + 6] = 0.0
         cargo.side = 0
-        cargo.held_quat = None
         cargo.deposited_zone = category
         cargo.deposited_full = True
         cargo.stack_upper = bool(self.position(cargo)[2] > 0.22)

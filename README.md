@@ -1,142 +1,267 @@
-# ROBOCON 足式机器人仿真
+# ROBOCON 2027 Legged Robot Simulator
 
-![仿真界面](sim/docs/dashboard.png)
+**English** · [简体中文](README.zh-CN.md)
 
-这是一个 ROBOCON 2027 场地仿真器。物理与策略推理运行在 Python/MuJoCo 中，画面由浏览器里的 **MuJoCo WASM + Three.js** 渲染：服务端只发送 `qpos` 位姿包（含两条机械臂的关节角，每帧约 0.5 kB），浏览器用同一份编译后的 MJB 做前向运动学并完成 PBR 渲染。项目加载 S-Dog SuperMimic 平地盲速度跟踪策略（`sim/assets/sdog_supermimic_flat.onnx`，47 维观测 × 5 帧历史），提供任务赛物资搬运、障碍赛检查点航线和手动驾驶三种模式。自主导航使用 GLIM 3D LiDAR/IMU 后端；物资搬运、路径规划和规则计分由 Python 仿真程序处理。
+A physics-accurate digital twin of the ROBOCON 2027 field: a quadruped driven by a
+learned locomotion policy, two joint-driven vacuum-cup arms, a depth camera for box
+perception and GLIM LiDAR-inertial localization — all simulated in MuJoCo and
+rendered in the browser with MuJoCo WASM + Three.js.
 
-## 启动
+![Dashboard](docs/media/dashboard.png)
 
-需要 Linux 和浏览器（WebGL2），不再需要 EGL 或服务端图形设备。首次配置唯一的 Conda 环境（Python、CPU PyTorch、MuJoCo 与 C++ 构建依赖）：
+The Python process owns physics, policy inference, perception and planning at 50 Hz;
+the browser only receives a ~0.5 kB pose packet per control step and runs forward
+kinematics on the same compiled model, so the 3D view stays in lock-step with the
+simulator without streaming video.
+
+---
+
+## At a glance
+
+| | |
+| --- | --- |
+| Control rate | 50 Hz (physics 500 Hz, implicit-fast integrator) |
+| Locomotion | S-Dog SuperMimic blind velocity policy, ONNX, 47 obs × 5-frame history |
+| Arms | 2 × 4-DoF (yaw / shoulder / elbow / wrist), position actuators, vacuum cups |
+| Perception | D435i-style depth camera, 160 × 90 rays, 87° × 58°, 10 Hz, 3 m range |
+| Localization | GLIM CPU (GICP odometry, sub-maps, pose-graph loop closure), 16-beam / 10 Hz LiDAR + 500 Hz IMU |
+| Cargo | 8 × 200 mm / 0.3 kg boxes, carry limit 2, stacking supported |
+| Field | 21 m × 6 m task arena plus the obstacle course |
+| Runtime | CPU only — no CUDA, no NVIDIA driver, no ROS |
+
+## Feature tour
+
+### Mission mode — autonomous cargo logistics
+
+Eight boxes are spread over the storage area. The decision tree picks a category,
+plans a collision-free approach, aligns the base, lowers a suction cup onto the box
+top and carries it to the matching home zone; two boxes of the same class are stacked.
+A full run is scored with the rule book.
+
+![Storage area](docs/media/storage.png)
+
+### Dual suction arms — real joints, real contact
+
+Each arm is a four-joint chain rooted on `base_link`; the wrist keeps the cup face
+vertical (`wrist = -(yaw + shoulder + elbow)`). Grasping activates a rigid MuJoCo
+`weld` whose relative pose is measured at the instant the cup touches the box, so the
+box follows the cup in **both** position and orientation while keeping every external
+collision (robot body, legs, other cargo, walls, floor).
+
+![Dual-arm carry](docs/media/arm-carry.gif)
+
+### Depth camera — the controller never reads ground truth
+
+The body-mounted D435i-style camera casts 160 × 90 rays and fits box-top centres from
+the returned points; colour stands in for instance segmentation. The mission plans,
+approaches and stacks using `PerceptionWorld.position()`, not `data.xpos`. The same
+frame is streamed to the dashboard as an RGB-D / depth panel with detections.
+
+![Depth camera](docs/media/depth.png)
+
+### GLIM 3D LiDAR-inertial localization
+
+A 16-beam, 10 Hz spinning-LiDAR model and a 500 Hz IMU are piped to a native GLIM
+process (separate CPU process, binary IPC). Navigation uses only the GLIM pose; a
+guard rejects out-of-field poses and single-update jumps larger than the robot can
+travel, and the controller stops when the pose is stale instead of driving blind.
+
+### Live dashboard
+
+Decision tree, box inventory and score, GLIM health, LiDAR map, depth camera, motor
+commands and mission log are all live. A legacy 2D range-inertial estimate is kept as
+a diagnostic only.
+
+![Mission capture](docs/media/mission.gif)
+
+### Three modes
+
+| Mode | What it does |
+| --- | --- |
+| **Mission** | 8-box logistics run with the rule-book scoring tree |
+| **Obstacle** | Checkpoint tour over the obstacle course (high wall, bridges, tires, frames) |
+| **Manual** | WASD + QE driving with a speed boost, for free exploration |
+
+## Quick start
 
 ```bash
+git clone git@github.com:Lain-Ego0/ROBOCON-Legged-Map.git
+cd ROBOCON-Legged-Map
+
+# Simulation only (no GLIM): fastest way to see the field
 ./scripts/setup_env.sh --python-only
+./run_sim.sh --port 8731 --no-open
 ```
 
-GLIM、策略推理和点云处理均使用 CPU，不需要 NVIDIA 驱动或 CUDA Toolkit。需要 3D 定位时，运行 `./scripts/setup_env.sh` 自动准备统一的 Conda 环境、获取固定版本源码、构建并验证 GLIM CPU 后端。项目只使用 `build/robocon-env` 这一个 Python 环境，`./scripts/with_project_env.sh` 会剥离继承的 `VIRTUAL_ENV`、把项目前缀放到 `PATH` 最前并核对 `sys.prefix`，因此不会出现 `.venv` 与 Conda 环境同时生效；历史上的 CUDA GLIM、重复的 `-stable`/`-no-cuda` 构建和根目录 `.venv` 可用 `./scripts/cleanup_envs.sh --apply` 清理。启动仿真：
+Open <http://127.0.0.1:8731/>. The mission starts automatically once the storage
+layout is confirmed in the UI (or press **Start**).
+
+For the full 3D-localization chain, build CPU GLIM as well — this is the mode the
+autonomous mission actually runs in:
 
 ```bash
-./run_sim.sh --no-open
+./scripts/setup_env.sh          # creates the env, builds GLIM, runs its self-check
+./run_sim.sh --port 8731 --no-open
 ```
 
-浏览器访问 <http://127.0.0.1:8731/>。若端口已占用，可以添加 `--port 8740`。首次检出后若缺少 `sim/web/vendor/`，运行 `./scripts/vendor_web_assets.sh` 从 npm 获取与 Python MuJoCo 3.17.0 匹配的 WASM 绑定及 Three.js；本仓库工作区已包含这些文件。完整环境准备、构建与验收步骤见[复现说明](sim/docs/reproduction.md)。仿真服务退出时会一并关闭它启动的 GLIM 子进程；结束服务可在启动终端按 `Ctrl+C`。
+## Installation
 
-### 环境管理（单一环境）
+### Requirements
 
-- 项目只使用 `build/robocon-env` 一个 Conda 环境；`run_sim.sh` 和 `scripts/with_project_env.sh` 会剥离继承的 `VIRTUAL_ENV`、把项目前缀放到 `PATH` 最前，并核对 `sys.prefix`，不会和根目录 `.venv` 或其他 Conda 环境混用。
-- 首次安装：`./scripts/setup_env.sh --python-only`（只跑仿真）或 `./scripts/setup_env.sh`（同时构建/验证 CPU GLIM）。完整步骤见[复现说明](sim/docs/reproduction.md)。
-- 清理遗留环境：`./scripts/cleanup_envs.sh` 先 dry-run，确认后 `./scripts/cleanup_envs.sh --apply`。只保留 `build/robocon-env`、CPU GLIM 源码/依赖/运行库和 gtsam_points 构建目录。
-- CUDA GLIM、重复的 `-stable`/`-no-cuda` 构建、根目录 `.venv` 和 `build/glim-native-env` 都已删除；`slam3d/validate_glim.sh` 会拒绝仍依赖 CUDA 的运行库。深度相机是 CPU 射线模型，不需要 EGL。
+- Linux x86-64 (developed on Ubuntu 24.04), `glibc >= 2.28`
+- [Miniforge / Miniconda](https://conda-forge.org/download/) on `PATH`
+- `git`, `cmake`, a C++17 compiler, `ldd`
+- A WebGL2-capable browser
+- No GPU and no CUDA Toolkit are required
 
-## 操作
+### One-command setup
 
-- 任务赛：先在小地图编辑物资位置，确认布置后启动任务。机器人停在箱体前方，由左/右四关节机械臂伸出、吸盘吸取箱顶、举升到机身侧上方高位；运抵归位区后吸盘下放、落位，再对同类别第二箱叠放，最后返回启动区。
-- 障碍赛：沿场地检查点运行演示航线，不等同于裁判规则的足端越障判定。
-- 手动驾驶：`W/S` 前后、`A/D` 横移、`Q/E` 转向，`Shift` 加速，`Space` 停车。
-- 3D 视角：左键拖拽旋转，滚轮缩放；跟随、全景、俯视和轨道四种预设。视角完全在浏览器中计算，不占用服务端 GPU。
-- 定位：遥测显示 GLIM 状态、位姿年龄和误差。位置/偏航误差按 GLIM 位姿的时间戳对齐真值计算；控制器还会用速度对位姿年龄做有界补偿（≤0.30 s）。自主模式只使用新鲜的 GLIM 位姿；初始化期间或位姿超过 0.75 个仿真秒未更新时停车。手动模式仍可驾驶。
-- 重置：`/api/mission reset` 会复位机器人、两条机械臂、8 个箱体、任务计时和库存；位姿包带自增 `reset_id`，浏览器收到新 id 会清空插值队列并立即跳到复位状态，不会残留上一场的位置。
-
-## 系统组成
-
-`sim/app.py` 运行 MuJoCo 主循环和 HTTP 服务；`sim/perception.py` 提供深度相机箱体位姿世界模型；`sim/robot.py` 执行策略推理；`sim/arms.py` 解算左右两套四关节机械臂的关节角并驱动位置执行器；`sim/cargo.py` 管理物资吸附、携带、释放和叠放；`sim/mission.py` 管理任务状态机与计分；`sim/planning.py` 提供占据栅格、A* 和路径跟踪。
-
-### 控制与推理时钟
-
-物理与控制使用固定时钟推进：每 2 ms 一个物理步、10 个物理步构成一个控制步，因此控制步与策略推理严格为 50 Hz 仿真时间，与浏览器渲染帧率无关（浏览器只按位姿包插值显示）。`sim/app.py` 的 `control_hz` 与 `control_overruns` 会写入遥测，可直接在页面或 `/api/state` 查看实际控制节拍。
-
-默认 Lidar 档位改为 `realtime`（每帧 4000 条射线），使整机仿真在本机保持 50 Hz 实时；`ROBOCON_LIDAR_PROFILE=balanced`（8000）或 `high_fidelity`（70400）可按需提高点云密度并接受降速，也可用 `ROBOCON_LIDAR_RAYS_PER_SCAN` 直接指定。
-
-### 渲染与场景
-
-`sim/web/viewer.js` 在浏览器中加载 `@mujoco/mujoco` 的 WASM 绑定和 `/scene.mjb`（服务端由 `sim/assets/scene.xml` 编译），收到 `/api/pose` 的二进制位姿后调用 `mj_kinematics`，再用 Three.js 按 `geom_xpos/xmat` 更新所有动态几何。静态场地几何合并为一次 draw call，机器人/物资/机械臂保持独立网格；材质使用 PBR、方向光阴影、环境反射和程序化纸箱/地面贴图。原 EGL + MJPEG 渲染线程已移除，因此服务端不需要 EGL、GPU 或 X11。
-
-### 物资与机械臂
-
-赛规（V2.0 §3.2）规定物资箱为 200 mm 立方体、瓦楞纸箱、重量不超过 0.3 kg。仿真按上限 0.3 kg 建模，并设置碰撞掩码，使箱体与机器人、场地、围墙和彼此发生碰撞：机器人或手动驾驶不能直接穿过箱体。吸附状态不关闭箱体碰撞，只把“吸盘头—被吸箱顶”这一处吸附界面从接触求解中排除，避免 `weld` 和穿透接触力互相打架。
-
-物资箱六面使用规则书图 3 的原始标识贴：`sim/web/assets/labels/` 中的四张图直接从 PDF（300 dpi）裁切，白色底、黑色“食品/工具/仪器/药品”文字和对应彩色图标；Three.js 用六个独立面分别贴图，避免 BoxGeometry 侧面把文字旋转 90°。
-
-机械臂是真正的机器人部件：每条臂的根座固定在 `base_link` 上，链为“偏航 + 肩俯仰 + 肘俯仰 + 腕俯仰”四个单轴 hinge 关节；每个关节都有独立的 MuJoCo `position` 执行器，按关节目标角驱动。腕关节保持 `q_yaw + q_shoulder + q_elbow + q_wrist = 0`，使末端吸盘始终朝下。当前为紧凑型尺寸：上臂 0.25 m、前臂 0.24 m、腕到吸盘面 0.10 m（总展开约 0.59 m），根座在机身坐标系 `(0.05, ±0.12, 0.10)`。末端是真空吸盘，不是夹爪；吸盘贴到箱顶（容差 6 mm）后激活 MuJoCo `weld` 约束，约束的相对位姿由接触瞬间的实际位姿计算，不会把箱子瞬移到某个固定点。释放时只关闭约束并恢复箱体碰撞，箱体按当前位姿和重力自然落位，不再瞬移到归位区中心。携带时箱体中心约在机身坐标系 `(0.24, ±0.30, 0.24)`（世界高度约 0.50 m），左右各一箱。
-
-四关节链没有腕部偏航轴，从取箱姿态（臂偏航约 23°）转到侧前方携行姿态（约 43°）时，刚性 `weld` 会把箱体带着转过去，看起来像箱子在吸盘上乱转。现在每个物理子步只更新 `weld` 的**旋转相对位姿**，保持箱体在抓取瞬间的世界朝向；平移相对位姿不变，箱体仍严格跟随吸盘。等效于吸盘波纹管在箱顶可以自由回转，释放时箱体保持正向落位。
-
-取/放先到箱顶上方 0.12 m 的悬停点，再垂直下降；最后 3 cm 站位误差会在对准阶段继续收敛，保证紧凑臂不会因为差几厘米而伸直到工作空间边缘。机械臂连杆、关节壳、吸盘都有碰撞体（bit 8，与自由箱体 bit 4 互撞）。收臂姿态把吸盘抬到机身坐标系 `z≈0.30 m`（世界约 0.55 m），高于双层箱顶的 0.40 m；落箱后先竖直抬起 0.12 m，等收臂到安全姿态后机器人再起步，因此换臂/叠放时吸盘不会扫到已放好的箱体，也不会追着已经开走的机身去找固定世界点。`scripts/check_sim.py` 现在会驱动两条臂真实取箱、举升和收臂，检查吸盘贴顶、连杆不刮箱、携带箱不随偏航旋转、收臂高度高于双层箱顶；携带箱与连杆的最小几何间距约 3.7 cm；路径规划对非目标箱体使用“箱半宽 + 机器人半径 + 8 cm”的净空（近归位区），目标区内的支撑箱用 0.26 m 半径；投放站位从 0.42/0.28 m 增大到 0.44/0.30 m，给四足腿摆留出余量。
-
-仿真中的外感受力（吸盘）没有建模为气动接触力，而是在吸盘到达箱顶后建立 `weld` 等效吸附。**箱体的碰撞不因归位而关闭**：自由和已归位的箱子与机器人机身/足端、机械臂、地面、围墙、其他箱体全部真实碰撞。携带中的箱子同样保留这些外部碰撞，只有“吸盘头—被吸箱顶”这一处吸附界面用 `weld` 等效、不参与接触求解，否则吸附约束会和穿透接触力互相打架。因此机械臂或机器人刮到箱子时，箱子一定会有物理反馈；如果机器人撞上已归位箱，也会把它推走，和现实一致。实现上吸盘头 4 个 geom 使用 bit 32，被吸箱体使用 bit 64，只互斥这一对；其余 robot(2)/cargo(4)/arm(8)/field(1) 碰撞全部保留。为了避免真的把已归位箱推走，路径规划按机器人完整足迹给所有非目标箱体留净空。足式策略仍只观测 12 个腿部关节；机械臂质量、惯量和关节驱动器都存在于模型和动力学中，不能被当成纯粹的可视化装饰。
-
-机械臂的物块定位现在来自深度/分割相机的世界模型，**控制链路不再读取 `data.xpos[block_body]`**。仿真在机身顶部前方 `(0.06, 0, 0.26)` 装一台 D435i 风格深度相机：160×90 条射线、深度视场 87°×58°、俯视 25°、10 Hz、量程 3.0 m；相机顶部约 0.59 m，仍在赛规 600 mm 收纳高度内。射线命中 `block_*` 几何后，取箱顶附近的 3-D 点拟合 0.2 m 方形箱顶，得到箱心；用几何颜色模拟实例/颜色分割区分“食品/工具/仪器/药品”。`PerceptionWorld` 以已确认货位为先验，按“类别 + 最近距离”把检测关联到具体箱体，任务层的站位、箱顶目标和叠放基点都使用 `PerceptionWorld.position()`。携带箱的位置由吸盘 site 和机械臂运动学给出，不依赖箱体真值；`data.xpos` 只用于物理、计分和误差遥测。这个相机是 CPU raycast 传感器模型，不需要 EGL、CUDA 或额外 Python 包。浏览器右侧新增 **D435i 深度相机卡片**：左侧是 RGB-D/语义视图，右侧是 0.3–3.0 m 伪彩深度图，叠加检测框、类别和置信度（相机右方向取机身 -y，画面与实际左右一致，不再镜像）；数据来自服务端 `/api/perception.jpg`，每 250 ms 刷新，和任务控制共用同一个 `PerceptionWorld`。迁到实机时把 raycast 换成 RGB-D/深度分割相机，并做相机标定、颜色或二维码识别即可；`PerceptionWorld` 的接口保持不变。
-
-**相机方案取舍**：本任务更合理的是“固定机身深度相机（D435i）+ 末端腕部相机（可选）”，而不是只在两条机械臂末端装双单目。固定深度相机外参稳定、能看到取箱前的全局箱位，适合导航和接近；两条臂各自一个单目时基线随臂姿态变化、无法构成稳定双目，且接近和抓取时视角/遮挡变化大。若必须用末端相机，建议在**同一末端**做刚性双目，或每个末端加一个带结构光/已知箱体尺寸的单目，主要用于最后 5 cm 的覆盖和贴顶微调，而不是替代机身深度相机。
-
-吸盘吸附前增加了**完整覆盖检查**：吸盘外缘半径 0.036 m 必须完全落在 200 mm 箱顶面内，杯心相对箱心的 x/y 偏差不超过 `0.10 - 0.036 - 0.006 = 0.058 m`，杯面与箱顶高度差不超过 12 mm。覆盖不足时先做一次深度相机视觉微调，仍不足则拒绝吸附并放弃该目标，不会让吸盘压在箱沿上搬运。
-
-任务层对多种物资排列的处理：取箱会尝试自然侧/另一侧以及前方/侧向站位，已持箱时只使用空闲机械臂；用机器人完整足迹（近归位区按箱半宽 + 机器人半径 + 8 cm，目标支撑箱 0.26 m）做路径规划。提交目标前还会检查“取箱后能否到达对应归位区”，避免开进死胡同；同类别两箱距离小于 0.55 m 时不再强行配对，先投放已持箱，避免被已持箱挡住第二个吸盘。某个箱子取箱失败或底盘反复卡死后，目标会被永久跳过，不会在剩余时间里反复重试；底盘卡死会先后退 0.7 s，再重规划一次，第二次失败才放弃该目标。
-
-`sim/localization.py` 中的 `LidarScanner3D` 由场景几何射线生成 Mid-360 形状的 16 线点云，扫描频率为 10 Hz，并采集 500 Hz IMU。默认 `balanced` 模式每帧使用 20,000 条射线，当前场地约返回 8,000 个有效点；`high_fidelity` 模式使用 70,400 条射线，适合测量高密度传感器压力。方位采用确定性的低重复序列，模拟非重复扫描。`sim/glim_bridge.py` 将传感器数据送入独立原生进程；`slam3d/native/glim_bridge.cpp` 调用 GLIM 的 CPU 里程计、GICP、直通子图和全局位姿图模块。地面真值只用于误差遥测，不传入估计器。定位延迟过高时自主控制会停车，不会用地面真值或旧二维定位器代替导航位姿。
-
-### 定位一致性保护
-
-GLIM 和二维定位器都可能“自认为 TRACKING”但实际已经全局错位（扫描匹配别名、重启后的坐标系重新锚定等）。控制器现在会在以下任一条件成立时立即停车，并在界面显示“定位异常”，不再带着错误位姿继续取箱：
-
-- GLIM 位姿越出任务场地范围；
-- GLIM 相邻位姿跳变 > 0.9 m；
-- GLIM 与二维定位器的位置差 > 3.0 m 或偏航差 > 69°，持续 > 1 s（2D 定位器单独失锁时不否决正常 GLIM）。
-
-触发后需要执行重置或重定位；保护逻辑不改变 `/api/state` 的遥测真值，只阻止错误控制。相关代码在 `sim/app.py` 的 `_glim_guard()`。
-
-### SLAM 误差口径
-
-页面旧版把“最新 GLIM 位姿”直接和“当前真值”比较，位姿年龄 100–200 ms 时，机器人以 0.4–0.6 m/s 行进就会凭空产生 0.04–0.12 m 的差值；转向时还会产生数度的偏航差，GLIM 重启或过期时会更大。现在：
-
-- `glim_error` / `glim_yaw_error` 用 GLIM 时间戳插值真值后计算（时差对齐）；
-- `glim_error_live` / `glim_yaw_error_live` 保留旧的“当前真值”口径，便于对照；
-- `glim_age_ms` 显示位姿年龄；
-- 自主控制用位姿年龄（封顶 0.30 s）× 机体速度/偏航角速度做前向补偿。
-
-因此稳定跟踪时应看到厘米级对齐误差和约 1–3° 的偏航差；若误差持续增大，应检查 GLIM 是否重启、`restarts` 是否增加，而不是把它当成控制坐标变换错误。
-
-## 常用检查
+`scripts/setup_env.sh` creates **one** Conda environment at `build/robocon-env`
+(Python 3.12, CPU PyTorch, MuJoCo 3.17, build toolchain), then builds the CPU GLIM
+chain into `build/`:
 
 ```bash
-./scripts/with_project_env.sh python -m compileall -q sim slam3d
-./scripts/with_project_env.sh python scripts/check_sim.py
-node --check sim/web/app.js
-node --check sim/web/viewer.js
-git diff --check
+./scripts/setup_env.sh                # full: Python + CPU GLIM + validation
+./scripts/setup_env.sh --python-only  # Python only, GLIM skipped
 ```
 
-环境清理（先 dry-run，确认后再 `--apply`）：
+The script is idempotent: an existing environment is reused.
+
+### What the full setup builds
+
+| Path (all git-ignored) | Contents |
+| --- | --- |
+| `build/robocon-env/` | the single Conda environment used by every command |
+| `build/glim-upstream/` | pinned GLIM source (`1a197c9`) |
+| `build/glim-conda-source/` | GLIM source with this repo's API patches |
+| `build/glim-conda-deps/` | CPU `gtsam_points` install |
+| `build/glim-conda-runtime/` | `mujoco_glim_bridge` binary and shared libraries |
+
+Environment pins live in [`slam3d/native-environment.yml`](slam3d/native-environment.yml);
+build details and troubleshooting are in
+[`sim/docs/reproduction.md`](sim/docs/reproduction.md) (Chinese) and
+[`slam3d/README.md`](slam3d/README.md).
+
+### Verify the installation
 
 ```bash
-./scripts/cleanup_envs.sh
-./scripts/cleanup_envs.sh --apply
+./scripts/with_project_env.sh python scripts/check_sim.py   # scene + arm + grasp checks
+./slam3d/validate_glim.sh                                   # GLIM runtime dependency check
 ```
 
-任务赛全程录制（服务端 EGL 离屏渲染，1080p；渲染在独立进程中运行，不占用控制线程的时钟）：
+`check_sim.py` builds the scene, drives both arms through a real top grasp, and
+asserts cup placement, link clearance, rigid grasp behaviour and stow height.
+
+### Browser assets
+
+`sim/web/vendor/` (Three.js + MuJoCo WASM) is not committed. It is already present in
+a normal checkout; after a fresh clone run:
 
 ```bash
-MUJOCO_GL=egl ./scripts/with_project_env.sh python scripts/record_mission.py \
-  --out build/recordings/mission_1080p.mp4 --fps 25
+./scripts/vendor_web_assets.sh
 ```
 
-GLIM CPU 动态库检查、MuJoCo 传感器回放和完整运行记录见[复现说明](sim/docs/reproduction.md)。回放脚本会加速仿真，不应用它单独判断实时吞吐能力。
+The script fetches the exact npm versions that match the Python MuJoCo wheel.
 
-## 当前边界
+### Run without a browser
 
-- 障碍赛是检查点路线演示，尚未实现规则书中的裁判级越障检测。
-- 机械臂关节、质量和执行器都在动力学中；吸盘用 `weld` 等效力而不是真实气压/密封模型，释放后由接触和重力自然落位，因此落位点会有几厘米的物理偏差（严格覆盖 + 增大归位区净空后实测 1800/1900（4 件完整归位 + 4 件叠放）；加入覆盖检查前为 1400–1650/1900；无感知基准约 1800/1900；得分随落位物理偏差和运行状态浮动）。
-- 四足在归位区偶发碰撞的原因是：路径规划只按底盘中心半径 `0.30 m`，而实际腿摆/脚掌外缘更宽；旧版目标区支撑箱只按 `0.16 m`、其他箱 `0.40 m` 半径处理，投放站位 `0.42/0.28 m`，腿摆没有余量。现在目标支撑箱用 `0.26 m`、近归位区其他箱用 `0.48 m` 半径，投放站位改为 `0.44/0.30 m`；`/api/state` 的 `stats.robot_cargo_contact_events` 和事件日志会记录机身/足端碰箱，便于继续调参。
-- 自由/已归位箱体使用正常碰撞掩码，与机器人机身/足端、机械臂、地面、围墙和其他箱体都碰撞；不存在“已计分箱不碰机器人”的特例。机器人若撞到已归位箱会把它推走，这是与现实一致的行为。携带箱也保留对外碰撞，仅吸盘头与被吸箱顶的吸附接触由 `weld` 等效。路径规划对近归位区其他箱体按“箱半宽 0.10 m + 机器人半径 0.30 m + 8 cm”留净空；目标区支撑箱用 0.26 m 半径。
-- MJB 约 32 MB（gzip 后约 12 MB），首次页面加载需要编译/传输；WASM 前向运动学不承担物理求解，物理仍在 Python 进程。
-- GLIM 的吞吐取决于 CPU 型号、负载和其他进程。应在目标机器的实际并发条件下检查位姿年龄与丢帧数；位姿失效时系统会停车。原生 GLIM 若异常退出，桥接层会自动重启子进程，并把新位姿重新锚定到二维定位器；重启期间的短暂停车属于安全行为。
-- 任务得分取决于场景、策略和运行状态。历史单次测试成绩不代表每次运行结果。
-- 深度相机目前是 CPU raycast + 几何颜色/实例的仿真传感器：控制不使用箱体 `data.xpos`，但箱子完全被遮挡时仍依赖已确认货位的先验；迁到实机需换成 RGB-D/深度分割、相机标定和颜色/二维码识别。整场回放中的底盘位姿是注入真值（等价完美定位），不代表 GLIM 链路。
-- 为避免增加策略训练分布之外的持续扰动，任务结束后机械臂会停在抬头/收拢姿态；机械臂运动仍会对机身产生真实反作用。
+```bash
+./scripts/with_project_env.sh python -m sim.app --port 8731 --no-open
+```
 
-## 文件位置
+All entry points must go through `scripts/with_project_env.sh` (or `run_sim.sh`,
+which does it for you). It strips any inherited virtualenv, activates
+`build/robocon-env`, and verifies `sys.prefix` so a stray `.venv` can never pick the
+wrong interpreter.
 
-- 场景与策略：`sim/assets/`
-- 仿真和控制：`sim/`
-- 浏览器渲染：`sim/web/viewer.js`（`sim/web/vendor/` 由脚本生成）
-- 3D SLAM 构建与配置：`slam3d/`
-- 从环境准备到运行验证的步骤：`sim/docs/reproduction.md`
+## Command reference
+
+| Command | Purpose |
+| --- | --- |
+| `./run_sim.sh [--port 8731] [--no-open]` | start the simulator + web UI |
+| `./scripts/setup_env.sh [--python-only]` | create the Conda env, optionally build CPU GLIM |
+| `./scripts/with_project_env.sh <cmd>` | run any command inside the project environment |
+| `./scripts/with_project_env.sh python scripts/check_sim.py` | scene / arm / grasp acceptance checks |
+| `./scripts/with_project_env.sh python scripts/record_mission.py --out build/recordings/mission.mp4` | render an offscreen 1080p mission video |
+| `./scripts/vendor_web_assets.sh` | fetch Three.js + MuJoCo WASM into `sim/web/vendor/` |
+| `./scripts/cleanup_envs.sh [--apply]` | list (or delete) legacy env/build trees |
+| `./slam3d/build_glim.sh` | rebuild just the CPU GLIM bridge |
+| `./slam3d/validate_glim.sh` | verify the GLIM binary's shared libraries |
+| `./scripts/with_project_env.sh python slam3d/replay_mujoco.py` | replay recorded scans through GLIM |
+
+Useful simulator flags: `--port`, `--host`, `--width`, `--height`, `--no-open`,
+`--no-autostart`.
+
+## Project layout
+
+| Path | Responsibility |
+| --- | --- |
+| [`sim/app.py`](sim/app.py) | simulator loop, HTTP server, telemetry, GLIM pose integration |
+| [`sim/scene.py`](sim/scene.py) | composes `scene.xml` from field + robot + arms + cargo |
+| [`sim/robot.py`](sim/robot.py) | SuperMimic ONNX policy, observations, PD actuation |
+| [`sim/arms.py`](sim/arms.py) | arm IK, joint slewing, cup pose, grasp coverage |
+| [`sim/cargo.py`](sim/cargo.py) | box bodies, weld-based grasp, release, stacking state |
+| [`sim/mission.py`](sim/mission.py) | decision tree, pick/deliver/return state machines, scoring |
+| [`sim/planning.py`](sim/planning.py) | occupancy grid, A*, pure pursuit with stuck detection |
+| [`sim/perception.py`](sim/perception.py) | ray-cast depth camera, box detection, association |
+| [`sim/localization.py`](sim/localization.py) | 3D LiDAR/IMU sensor models, GLIM front-end glue, 2D diagnostic localizer |
+| [`sim/glim_bridge.py`](sim/glim_bridge.py) | bounded IPC bridge to the native GLIM process |
+| [`sim/minimap.py`](sim/minimap.py) | rendered tactical field map |
+| [`sim/config.py`](sim/config.py) | geometry, ports, scoring and sensor constants |
+| [`sim/web/`](sim/web) | dashboard (`index.html`, `app.js`) and MuJoCo WASM + Three.js viewer |
+| [`slam3d/`](slam3d) | GLIM build, patches, configs and validation |
+| [`scripts/`](scripts) | environment setup, checks, recording, asset vendoring |
+
+## How it works
+
+1. **Sensor step.** Every 20 ms the control loop advances ten physics steps of 2 ms,
+   collecting 500 Hz IMU samples and a 10 Hz spinning-LiDAR scan.
+2. **Localization.** Scans and IMU samples are streamed to the GLIM process over a
+   bounded queue; returned 6-DoF poses are re-anchored into the field frame and
+   dead-reckoned over their age for control.
+3. **Decision.** The mission tree selects a box, plans with A* against every cargo
+   box (plus walls), then runs approach → final → align → reach → lift.
+4. **Manipulation.** Arm IK targets a world-space cup pose; a grasp is accepted only
+   when the cup rim is fully inside the 200 mm box top, then a rigid weld carries it.
+5. **Rendering.** `qpos` (plus mocap-free arms) is published at 50 Hz; the browser
+   runs `mj_kinematics` and draws the scene with PBR materials and shadows.
+
+## HTTP API
+
+The dashboard is a thin client over a small JSON API — handy for scripting:
+
+| Endpoint | Method | Purpose |
+| --- | --- | --- |
+| `/api/config` | GET | field layout, modes, categories, camera presets |
+| `/api/state` | GET | full telemetry (pose, GLIM, cargo, arms, score, logs) |
+| `/api/pose` | GET | binary pose packet for the WASM viewer |
+| `/api/mission` | POST | `start` / `pause` / `resume` / `reset` / `relocalize` |
+| `/api/storage-layout` | POST | confirm the 8 storage positions before a run |
+| `/api/mode` | POST | `logistics` / `obstacle` / `manual` |
+| `/api/camera` | POST | `chase` / `top` / `wide` / `orbit` (+ orbit deltas) |
+| `/api/keys` | POST | manual driving keys |
+| `/scene.mjb`, `/map.png`, `/api/perception.jpg` | GET | compiled model, tactical map, depth panel |
+
+## Configuration
+
+Most constants live in [`sim/config.py`](sim/config.py): arena and storage layout,
+home zones, arm dimensions and stand-offs, grasp tolerances, LiDAR profile
+(`ROBOCON_LIDAR_PROFILE` = `realtime` / `balanced` / `high_fidelity`), camera presets,
+command envelope, mission duration and score values.
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| Page stuck on “loading MuJoCo WASM” | `sim/web/vendor/`, `/scene.mjb`, browser console; run `./scripts/vendor_web_assets.sh` |
+| Localization stuck at “initializing” | `glim_status.error`, `/tmp/robocon-glim-bridge.log`, `./slam3d/validate_glim.sh` |
+| Autonomous mode sends zero velocity | pose age / `glim_valid`; a stale pose stops the base by design |
+| Dropped scans keep rising | CPU load or lidar ray budget; do not enlarge the queue |
+| Port already in use | `ss -ltnp`; pick another `--port` |
+
+## License
+
+The simulator code in this repository is provided for the ROBOCON 2027 team.
+Third-party components keep their own licenses: MuJoCo (Apache-2.0), Three.js (MIT),
+GLIM (MIT), gtsam_points (MIT). Box label images are cropped from the ROBOCON 2027
+rule book for this simulation only.

@@ -309,13 +309,22 @@ class ArmController:
             return False
         return float(np.linalg.norm(self.cup_world(side) - arm.target_cup)) < tolerance
 
-    def carried_box_pose(self, side: int, base_quat: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        cup = self.cup_world(side)
-        pos = cup - np.array([0.0, 0.0, 0.10])
-        yaw = math.atan2(
-            2.0 * (base_quat[0] * base_quat[3] + base_quat[1] * base_quat[2]),
-            1.0 - 2.0 * (base_quat[2] ** 2 + base_quat[3] ** 2),
-        )
+    def carried_box_pose(self, side: int, base_quat: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """Command pose of the box hanging under one cup.
+
+        The weld is rigid, so the box now follows the cup's yaw instead of the
+        base yaw.  The centre is taken half a box below the cup face along the
+        wrist axis (identical to a world-vertical cup, correct when the wrist
+        tilts during a fast swing), and the heading is the wrist heading, not
+        the base heading.  ``base_quat`` is kept for call-site compatibility.
+        """
+        arm = self.arms[side]
+        rotation = self.data.site_xmat[arm.cup_site].reshape(3, 3)
+        origin = self.data.site_xpos[arm.cup_site].copy()
+        axis = rotation[:, 2].copy()
+        pos = origin - axis * CARGO_HALF_SIZE
+        forward = rotation[:, 0]
+        yaw = math.atan2(forward[1], forward[0])
         return pos, quat_from_yaw(yaw)
 
     def reset(self, base_pos: np.ndarray, base_quat: np.ndarray) -> None:

@@ -8,7 +8,8 @@ locomotion policy holding stance.  It checks that
 
 * the cups touch the box tops instead of stopping several centimetres above,
 * the arm links never scrape a box on the way down,
-* the carried boxes keep their heading instead of spinning with the yaw joint,
+* the carried boxes are rigidly welded to the cup: the relative pose measured
+  at the grasp never changes, so the box turns with the wrist yaw joint,
 * the stowed cups sit above a two-box stack.
 """
 from __future__ import annotations
@@ -56,11 +57,31 @@ def _yaw(q) -> float:
 def _control_step(model, data, robot, arms, cargo, command):
     pos, quat, _ = robot.pose()
     arms.step(CONTROL_DT, pos, quat)
-    cargo.sync_grasp_orientation()
-    robot.infer_step(
-        np.asarray(command, dtype=np.float32),
-        pre_step=cargo.sync_grasp_orientation,
-    )
+    robot.infer_step(np.asarray(command, dtype=np.float32))
+
+
+def _relative_pose(parent_pos, parent_quat, child_pos, child_quat):
+    """child pose expressed in the parent frame (scalar-first quaternions)."""
+    q = np.asarray(parent_quat, dtype=np.float64)
+    qw, qx, qy, qz = q
+    # inverse rotation applied to the position delta
+    xyz = np.array([qx, qy, qz])
+    delta = np.asarray(child_pos, dtype=np.float64) - np.asarray(parent_pos, dtype=np.float64)
+    rel_p = delta - 2.0 * qw * np.cross(xyz, delta) + 2.0 * np.cross(xyz, np.cross(xyz, delta))
+    conj = np.array([qw, -qx, -qy, -qz])
+    a, b = conj, np.asarray(child_quat, dtype=np.float64)
+    rel_q = np.array([
+        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
+    ])
+    return rel_p, rel_q / max(1e-12, float(np.linalg.norm(rel_q)))
+
+
+def _angle_between(q1, q2) -> float:
+    dot = abs(float(np.dot(np.asarray(q1, dtype=np.float64), np.asarray(q2, dtype=np.float64))))
+    return math.degrees(2.0 * math.acos(min(1.0, dot)))
 
 
 def _arm_box_contacts(model, data, tag: str):
@@ -219,6 +240,8 @@ def main() -> int:
         arms.pick(side, cargo.position(cargo.cargo[idx]))
     reached = {1: False, -1: False}
     attach_step = {1: None, -1: None}
+    attach_rel = {}
+    attach_yaw = {}
     link_contacts = []
     for step in range(500):
         _control_step(model, data, robot, arms, cargo, np.zeros(3))
@@ -244,6 +267,12 @@ def main() -> int:
                 arms.carry(side)
                 reached[side] = True
                 attach_step[side] = step
+                wrist_id = model.body(f"arm_{'L' if side == 1 else 'R'}_wrist").id
+                attach_rel[side] = _relative_pose(
+                    data.xpos[wrist_id], data.xquat[wrist_id],
+                    data.xpos[cargo.cargo[idx].body_id], data.xquat[cargo.cargo[idx].body_id])
+                attach_yaw[side] = (_yaw(data.xquat[wrist_id]),
+                                    _yaw(data.xquat[cargo.cargo[idx].body_id]))
         if all(reached.values()):
             break
     assert all(reached.values()), f"both arms must reach their box top: {attach_step}"
@@ -258,10 +287,30 @@ def main() -> int:
         cargo_box = cargo.cargo[idx]
         p = cargo.position(cargo_box)
         heights.append(float(p[2]))
-        assert abs(_yaw(data.xquat[cargo_box.body_id])) < 1.5, (
-            f"carried box #{idx} spun with the arm yaw joint ({_yaw(data.xquat[cargo_box.body_id]):.1f} deg)"
-        )
+        # The weld is rigid: the box must stay at exactly the relative pose it
+        # had when the cup touched it, and therefore rotate with the wrist.
         tag = "L" if side == 1 else "R"
+        wrist_id = model.body(f"arm_{tag}_wrist").id
+        rel_p, rel_q = _relative_pose(
+            data.xpos[wrist_id], data.xquat[wrist_id],
+            data.xpos[cargo_box.body_id], data.xquat[cargo_box.body_id])
+        rel_p0, rel_q0 = attach_rel[side]
+        drift = float(np.linalg.norm(rel_p - rel_p0))
+        twist = _angle_between(rel_q, rel_q0)
+        assert drift < 0.004 and twist < 2.0, (
+            f"carried box #{idx} is not rigidly welded to the cup "
+            f"(slip {drift:.4f} m / {twist:.1f} deg)")
+        wrist_yaw0, box_yaw0 = attach_yaw[side]
+        wrist_yaw = _yaw(data.xquat[wrist_id])
+        box_yaw = _yaw(data.xquat[cargo_box.body_id])
+        box_turn = (box_yaw - box_yaw0 + 180.0) % 360.0 - 180.0
+        wrist_turn = (wrist_yaw - wrist_yaw0 + 180.0) % 360.0 - 180.0
+        assert abs(box_turn - wrist_turn) < 3.0, (
+            f"carried box #{idx} did not follow the cup yaw "
+            f"(box {box_turn:+.1f} deg vs wrist {wrist_turn:+.1f} deg)")
+        assert abs(box_turn) > 5.0, (
+            f"carried box #{idx} heading was frozen instead of following the cup "
+            f"({box_turn:+.1f} deg)")
         box_pose = arms.carried_box_pose(side, quat)[0]
         mount = data.xpos[model.body(f"arm_{tag}_mount").id].copy()
         elbow = data.xpos[model.body(f"arm_{tag}_fore").id].copy()
@@ -318,7 +367,7 @@ def main() -> int:
         "8 single-axis arm joints are actuator-driven; "
         f"depth camera saw {camera_boxes} boxes; both arms settle on the "
         f"box top at steps {attach_step}; carry height {min(heights):.3f} m; "
-        f"carried heading held; stowed cup {ready_cup_z:.3f} m above a "
+        f"carried box rigidly follows the cup; stowed cup {ready_cup_z:.3f} m above a "
         f"{stack_top:.3f} m stack; lateral reach {lateral:.3f} m"
     )
     return 0

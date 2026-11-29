@@ -120,14 +120,24 @@ class PickTask:
 
     # --------------------------------------------------------------- approach
     def _obstacles(self):
-        # Keep the robot's full footprint clear of every other box.  The target
-        # box itself is the goal; all other boxes are hard obstacles.
+        # Keep the robot's full footprint clear of every box, including the
+        # target.  The target used to be dropped from the obstacle set, so A*
+        # happily routed the base through the 200 mm cube it was about to pick
+        # and the swinging legs clipped it.  The pick stand-offs (0.42/0.28 m
+        # in front, 0.46 m to the flank) are outside this ring, so the goal
+        # stays free while the path keeps a leg-width margin.
         cargo_radius = 0.10 + ROBOT_RADIUS
-        return [
-            (self.m._pos(o)[0], self.m._pos(o)[1], cargo_radius)
-            for o in self.m.cargo.cargo
-            if o.side == 0 and o.index != self.cargo.index
-        ]
+        # The legs swing to 0.43 m from the base origin (measured), so give the
+        # target box a slightly wider ring than the plain robot radius.
+        target_radius = 0.10 + ROBOT_RADIUS + 0.04
+        out = []
+        for o in self.m.cargo.cargo:
+            if o.side != 0:
+                continue
+            p = self.m._pos(o)
+            radius = target_radius if o.index == self.cargo.index else cargo_radius
+            out.append((float(p[0]), float(p[1]), radius))
+        return out
 
     def _candidate_approaches(self):
         """Both arm flanks for the same box, ordered by the natural side.
@@ -152,12 +162,17 @@ class PickTask:
         else:
             sides = (primary, -primary)
         out = []
-        # Front-flank approaches are preferred.  The side approach places the
-        # robot beside the box (same x, 0.46 m to the flank) and is a fallback
-        # for a box whose front is blocked by another box or a wall.
+        # Front-flank approaches are strongly preferred.  The weld is rigid and
+        # the arm has no wrist-yaw axis, so the box keeps a world heading equal
+        # to (shoulder->cup bearing at release) - (bearing at grasp).  A front
+        # pick (0.42/0.28 m) and a front place (0.44/0.30 m) share almost the
+        # same bearing, so the box lands square; a side pick (0.46 m to the
+        # flank) leaves it rotated by ~70 deg, and a rotated box slides off a
+        # stacked box.  The side approach therefore stays only as a fallback
+        # for a front that is blocked by a wall or another box.
         for kind, xoff, yoff, penalty in (
             ("front", -ARM_PICK_STAND_OFFSET, ARM_PICK_SIDE_OFFSET, 0.0),
-            ("side", 0.0, 0.46, 0.35),
+            ("side", 0.0, 0.46, 2.20),
         ):
             for side in sides:
                 gx = float(np.clip(p[0] + xoff, 8.30, 13.72))
@@ -203,17 +218,28 @@ class PickTask:
         self.follower.set(plan)
         return best
 
+    def _fail(self, note: str) -> None:
+        """Mark the task failed and get the cup out of the scene.
+
+        A refused or timed-out grasp used to leave the arm pointing at the box
+        in ``pick`` mode while the base drove off, so the extended cup and
+        forearm swept the storage area and pushed boxes around.  Retract
+        immediately; the joint slew takes a fraction of a second.
+        """
+        self.t.state = "failed"
+        self.t.note = note
+        if self.m.arms is not None:
+            self.m.arms.retract(self.side)
+
     def _compute_approach(self):
         self.replans = 0
         if self._plan_best(self.m.pose[:2]) is None:
-            self.t.state = "failed"
-            self.t.note = "取箱点无可行路径"
+            self._fail("取箱点无可行路径")
 
     def _replan(self):
         self.replans += 1
         if self._plan_best(self.m.pose[:2], extra_clearance=self.replans) is None:
-            self.t.state = "failed"
-            self.t.note = "取箱点无可行绕行路径"
+            self._fail("取箱点无可行绕行路径")
 
     # -------------------------------------------------------------------- tick
     def tick(self, dt: float) -> np.ndarray:
@@ -222,8 +248,7 @@ class PickTask:
             self.t.state = "done"
             return np.zeros(3, dtype=np.float32)
         if self.t.elapsed > self.t.timeout:
-            self.t.state = "failed"
-            self.t.note = "取箱超时"
+            self._fail("取箱超时")
             return np.zeros(3, dtype=np.float32)
         if self.t.state == "failed":
             return np.zeros(3, dtype=np.float32)
@@ -243,8 +268,7 @@ class PickTask:
                 self.m.pose, lookahead=0.62, speed=0.50, fine_distance=0.46, dt=dt)
             if self.follower.stuck:
                 if self.replans >= 2:
-                    self.t.state = "failed"
-                    self.t.note = "路径受阻，重规划失败"
+                    self._fail("路径受阻，重规划失败")
                     return np.zeros(3, dtype=np.float32)
                 self._replan()
                 self.m.log(f"取箱 #{self.cargo.index} 路径停滞 · 扩大避障重规划 {self.replans}/2", "warn")
@@ -303,8 +327,7 @@ class PickTask:
         if self.t.state == "reach":
             self.phase_elapsed += dt
             if not self.m.cargo.side_available(self.side):
-                self.t.state = "failed"
-                self.t.note = "目标机械臂已被占用"
+                self._fail("目标机械臂已被占用")
                 return np.zeros(3, dtype=np.float32)
             if self.box_center is None:
                 self.box_center = self.m._pos(self.cargo)
@@ -334,8 +357,7 @@ class PickTask:
                             self.m.log(
                                 f"吸盘覆盖不足 #{self.cargo.index} · 视觉微调", "info")
                         return np.zeros(3, dtype=np.float32)
-                    self.t.state = "failed"
-                    self.t.note = "吸盘未完全覆盖箱顶"
+                    self._fail("吸盘未完全覆盖箱顶")
                     self.m.log(
                         f"吸盘未完全覆盖 #{self.cargo.index} 箱顶 · 不吸附",
                         "warn",
@@ -349,8 +371,7 @@ class PickTask:
                     f"吸盘吸附 #{self.cargo.index} · 举升到高位",
                     "pickup")
             elif self.phase_elapsed > 3.4:
-                self.t.state = "failed"
-                self.t.note = "吸盘未到达箱顶"
+                self._fail("吸盘未到达箱顶")
                 self.m.log(f"吸盘取箱失败 #{self.cargo.index} · 超出工作空间", "warn")
             return np.zeros(3, dtype=np.float32)
         if self.t.state == "lift":
@@ -371,8 +392,7 @@ class PickTask:
                 self.t.note = "底盘卡死后重新规划"
                 self.phase_elapsed = 0.0
                 return
-        self.t.state = "failed"
-        self.t.note = "底盘反复卡死"
+        self._fail("底盘反复卡死")
 
     @property
     def done(self):
@@ -438,8 +458,20 @@ class DeliverTask:
         self.follower.set(plan)
         self.target_level = max(self.placed, self.m.cargo.zone_level(self.category))
         if not plan.ok:
-            self.t.state = "failed"
-            self.t.note = "归位区无可行路径"
+            self._abort("归位区无可行路径")
+
+    def _abort(self, note: str) -> None:
+        """Failed delivery: keep the already grasped box high, not on the floor.
+
+        If the base gives up mid-placement, the cup may still hold a box at
+        ground level.  Driving to the next task like that drags the box through
+        the field, so bring every carried box back to the carry pose first.
+        """
+        self.t.state = "failed"
+        self.t.note = note
+        if self.m.arms is not None:
+            for cargo in self.m.cargo.carried:
+                self.m.arms.carry(cargo.side)
 
     def _replan(self):
         self.replans += 1
@@ -461,8 +493,7 @@ class DeliverTask:
         self.t.points = plan.points
         self.follower.set(plan)
         if not plan.ok:
-            self.t.state = "failed"
-            self.t.note = "归位区无可行绕行路径"
+            self._abort("归位区无可行绕行路径")
 
     def _stack_target_xy(self):
         """Place a stacked box on the actual lower box, not the nominal centre."""
@@ -486,8 +517,7 @@ class DeliverTask:
             self.t.state = "done"
             return np.zeros(3, dtype=np.float32)
         if self.t.elapsed > self.t.timeout:
-            self.t.state = "failed"
-            self.t.note = "投放超时"
+            self._abort("投放超时")
             return np.zeros(3, dtype=np.float32)
         if self.t.state == "failed":
             return np.zeros(3, dtype=np.float32)
@@ -499,8 +529,7 @@ class DeliverTask:
                 self.m.pose, lookahead=0.62, speed=0.48, fine_distance=0.46, dt=dt)
             if self.follower.stuck:
                 if self.replans >= 2:
-                    self.t.state = "failed"
-                    self.t.note = "归位路径受阻，重规划失败"
+                    self._abort("归位路径受阻，重规划失败")
                     return np.zeros(3, dtype=np.float32)
                 self._replan()
                 self.m.log(f"投放路径停滞 · 扩大避障重规划 {self.replans}/2", "warn")

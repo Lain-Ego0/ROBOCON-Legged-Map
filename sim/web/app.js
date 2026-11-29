@@ -606,10 +606,12 @@
         ctx.fillRect(X(wx), Y(wy), Math.max(1, s * 0.012), Math.max(1, s * 0.012));
       }
     }
-    // Trail
-    if (loc?.trajectory?.length > 1) {
+    // Trail: navigation is 3-D, so prefer the GLIM path.  The legacy 2-D
+    // localizer trail is only a fallback while GLIM is still initialising.
+    const trail = (loc?.glim_trajectory?.length > 1) ? loc.glim_trajectory : loc?.trajectory;
+    if (trail?.length > 1) {
       ctx.beginPath();
-      loc.trajectory.forEach((p, i) => i ? ctx.lineTo(X(p[0]), Y(p[1])) : ctx.moveTo(X(p[0]), Y(p[1])));
+      trail.forEach((p, i) => i ? ctx.lineTo(X(p[0]), Y(p[1])) : ctx.moveTo(X(p[0]), Y(p[1])));
       ctx.strokeStyle = "rgba(89,239,199,.35)"; ctx.lineWidth = Math.max(1, s * 0.008); ctx.stroke();
     }
     // Cargo
