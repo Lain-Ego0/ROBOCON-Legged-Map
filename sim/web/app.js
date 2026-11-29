@@ -98,6 +98,8 @@
 
   function setModeUI(id) {
     mode = id;
+    document.body.classList.toggle("mode-obstacle", id === "obstacle");
+    document.body.classList.toggle("mode-mission", id !== "obstacle");
     for (const b of modeButtons) b.classList.toggle("on", b.dataset.mode === id);
     $("#modeDesc").textContent = config.modes[id]?.description || "";
     $("#manualPad").classList.toggle("show", id === "manual");
@@ -417,9 +419,17 @@
     // Header
     $("#timer").textContent = fmtTime(d.time || 0);
     $("#timerSub").textContent = d.finished ? "已结束" : (state.started ? (state.paused ? "已暂停" : "计时中") : "待机");
-    if (d.finished) { $("#btnStart").textContent = "任务已结束"; $("#btnMission").textContent = "任务已结束"; }
-    else if (state.started) { $("#btnStart").textContent = state.paused ? "已暂停" : "任务进行中"; $("#btnMission").textContent = "任务进行中"; }
-    else { $("#btnStart").textContent = "启动自主任务"; $("#btnMission").textContent = "开始任务"; }
+    const obstacle = mode === "obstacle";
+    if (d.finished) {
+      $("#btnStart").textContent = obstacle ? "轨迹完成" : "任务已结束";
+      $("#btnMission").textContent = obstacle ? "轨迹完成" : "任务已结束";
+    } else if (state.started) {
+      $("#btnStart").textContent = state.paused ? "已暂停" : (obstacle ? "跟踪中" : "任务进行中");
+      $("#btnMission").textContent = state.paused ? "已暂停" : (obstacle ? "跟踪中" : "任务进行中");
+    } else {
+      $("#btnStart").textContent = obstacle ? "开始跟踪" : "启动自主任务";
+      $("#btnMission").textContent = obstacle ? "开始跟踪" : "开始任务";
+    }
     $("#btnPause").textContent = state.paused ? "继续" : "暂停";
     $("#score").textContent = `${sc.total ?? 0}`;
     $("#carry").textContent = `${state.stats?.carried ?? 0} / 2`;
@@ -486,6 +496,8 @@
     $("#kvYawErr").textContent = loc.glim_yaw_error == null ? "--" : `${(loc.glim_yaw_error * 180 / Math.PI).toFixed(1)}°`;
     $("#kvCorr").textContent = `${glim.processed_scans ?? 0} / ${glim.dropped_scans ?? 0}`;
     $("#kvLatency").textContent = loc.glim_latency_ms == null ? "--" : `${loc.glim_latency_ms.toFixed(0)} ms`;
+    // Obstacle-only panels
+    if (obstacle && state.obstacle) renderObstacle(state.obstacle);
     // Logs
     renderLogs(d.logs || []);
     // Renderer status: the image stream is replaced by the WebAssembly viewport.
@@ -506,6 +518,100 @@
     if (errorHistory.length > 140) { errorHistory.shift(); inlierHistory.shift(); }
     drawScanChart();
     drawMap();
+  }
+
+  // ------------------------------------------------------------- obstacle
+  function renderObstacle(ob) {
+    const route = ob.route || {};
+    const terrain = ob.terrain || {};
+    const total = route.total || 0;
+    $("#routeName").textContent = route.name || "route";
+    $("#routeProgress").textContent = `${(route.progress || 0).toFixed(1)} / ${total.toFixed(1)}`;
+    $("#routeBar").style.width = `${clamp(((route.progress || 0) / Math.max(total, 0.1)) * 100, 0, 100)}%`;
+    $("#kvRemain").textContent = `${(route.remain || 0).toFixed(2)} m`;
+    $("#kvCross").textContent = `${(route.cross_track || 0).toFixed(3)} m`;
+    $("#kvHead").textContent = `${(route.heading_error || 0).toFixed(1)}°`;
+    const cmd = state.robot?.command || [0, 0, 0];
+    $("#kvCmd").textContent = `vx ${cmd[0].toFixed(2)} · ωz ${cmd[2].toFixed(2)}`;
+    $("#kvRise").textContent = `${(terrain.rise || 0).toFixed(3)} m`;
+    $("#kvDrop").textContent = `${(terrain.drop || 0).toFixed(3)} m`;
+    $("#kvKnown").textContent = `${Math.round((terrain.known_ratio || 0) * 100)} %`;
+    $("#kvScale").textContent = `${(terrain.speed_scale ?? 1).toFixed(2)}`;
+    $("#terrainScale").textContent = `${(terrain.speed_scale ?? 1).toFixed(2)}`;
+    $("#terrainNote").textContent = terrain.blocked ? "BLOCKED" : ((terrain.speed_scale ?? 1) < 0.9 ? "SLOW" : "CLEAR");
+    $("#elevTag").textContent = `${terrain.resolution ?? 0.06} m`;
+    drawElevation(terrain, route);
+  }
+
+  function drawElevation(terrain, route) {
+    const c = $("#elevCanvas");
+    if (!c || !terrain.grid || !terrain.cols) return;
+    const rows = terrain.rows || terrain.grid.length;
+    const cols = terrain.cols || terrain.grid[0].length;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const cssW = c.clientWidth || 360;
+    const cssH = Math.round(cssW * (rows / cols));
+    if (c.width !== Math.round(cssW * dpr) || c.height !== Math.round(cssH * dpr)) {
+      c.width = Math.round(cssW * dpr);
+      c.height = Math.round(cssH * dpr);
+      c.style.height = `${cssH}px`;
+    }
+    const ctx = c.getContext("2d");
+    const cellW = c.width / cols;
+    const cellH = c.height / rows;
+    ctx.clearRect(0, 0, c.width, c.height);
+    for (let r = 0; r < rows; r++) {
+      const row = terrain.grid[r];
+      for (let col = 0; col < cols; col++) {
+        const h = row[col];
+        let color;
+        if (h < -0.5) color = "#0a0f16";
+        else if (h < 0.08) color = "#13324a";
+        else if (h < 0.22) color = "#1f6f7a";
+        else if (h < 0.45) color = "#4fb45f";
+        else if (h < 0.75) color = "#d9a13a";
+        else color = "#d05050";
+        ctx.fillStyle = color;
+        ctx.fillRect(col * cellW, (rows - 1 - r) * cellH, cellW + 0.6, cellH + 0.6);
+      }
+    }
+    const bounds = config?.bounds || [-7.35, 14.35, -3.15, 3.15];
+    const [x0, x1, y0, y1] = bounds;
+    const X = (x) => ((x - x0) / (x1 - x0)) * c.width;
+    const Y = (y) => ((y1 - y) / (y1 - y0)) * c.height;
+    const pts = route.points || [];
+    if (pts.length > 1) {
+      ctx.beginPath();
+      pts.forEach((p, i) => (i ? ctx.lineTo(X(p[0]), Y(p[1])) : ctx.moveTo(X(p[0]), Y(p[1]))));
+      ctx.strokeStyle = "rgba(89,239,199,.55)";
+      ctx.lineWidth = Math.max(1.2, c.width * 0.004);
+      ctx.setLineDash([c.width * 0.012, c.width * 0.008]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    const est = state.robot?.est;
+    if (est) {
+      const px = X(est[0]), py = Y(est[1]);
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(-(est[2] || 0));
+      ctx.beginPath();
+      ctx.moveTo(0, -c.width * 0.016);
+      ctx.lineTo(c.width * 0.011, c.width * 0.012);
+      ctx.lineTo(-c.width * 0.011, c.width * 0.012);
+      ctx.closePath();
+      ctx.fillStyle = "#59efc7";
+      ctx.fill();
+      ctx.restore();
+    }
+    const look = route.lookahead;
+    if (look) {
+      ctx.beginPath();
+      ctx.arc(X(look[0]), Y(look[1]), Math.max(2, c.width * 0.008), 0, Math.PI * 2);
+      ctx.strokeStyle = "#f4b35a";
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+    }
   }
 
   function fmtPose(p) {

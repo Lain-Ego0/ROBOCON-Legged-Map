@@ -74,62 +74,22 @@ a diagnostic only.
 
 ![Mission capture](docs/media/mission.gif)
 
-### Two independent front-ends
+### One dashboard, three modes
 
-The mission and the obstacle course are **separate simulators** with their own
-scene, policy, page and port — no shared world, no shared state:
+The dashboard switches modes in place — same page, same process, same MuJoCo world;
+only the policy, spawn, control stack and panels change.
 
-| | Mission | Obstacle |
-| --- | --- | --- |
-| Entry point | `python -m sim.app` (`./run_sim.sh`) | `python -m sim.obstacle_app` (`./run_obstacle.sh`) |
-| Page | <http://127.0.0.1:8731/> | <http://127.0.0.1:8732/> |
-| Scene | field + robot + two suction arms + 8 boxes | field + robot only |
-| Policy | flat-terrain checkpoint | rough-terrain checkpoint |
-| Control | decision tree, pick & place | reference-trajectory tracking |
+| Mode | What it does |
+| --- | --- |
+| **Mission** | 8-box logistics run with the rule-book scoring tree |
+| **Obstacle** | Tracks a hand-authored reference route, builds a 2.5-D elevation map from LiDAR + depth and slows/stops before steps it cannot clear (rough-terrain policy) |
+| **Manual** | WASD + QE driving with a speed boost, for free exploration |
 
-The obstacle page tracks a **manually authored reference route** (`sim/routes/*.json`),
-builds a 2.5-D elevation map from the LiDAR and depth points, and uses it to slow
-down or stop before steps the robot cannot clear. Details and the shared/distinct
-module map: [`sim/docs/obstacle.md`](sim/docs/obstacle.md).
+![Obstacle mode](docs/media/obstacle.png)
 
-![Obstacle course](docs/media/obstacle.png)
-
-The dashboard still offers manual driving (WASD + QE) on the mission page for free
-exploration.
-
-## Quick start
-
-```bash
-git clone git@github.com:Lain-Ego0/ROBOCON-Legged-Map.git
-cd ROBOCON-Legged-Map
-
-# Simulation only (no GLIM): fastest way to see the field
-./scripts/setup_env.sh --python-only
-./run_sim.sh --port 8731 --no-open
-```
-
-Open <http://127.0.0.1:8731/>. Confirm the storage layout in the dashboard (edit → confirm),
-then press **Start** to launch the autonomous mission.
-
-For the full 3D-localization chain, build CPU GLIM as well — this is the mode the
-autonomous mission actually runs in:
-
-```bash
-./scripts/setup_env.sh          # creates the env, builds GLIM, runs its self-check
-./run_sim.sh --port 8731 --no-open
-```
-
-The obstacle course is a second, independent simulator and page:
-
-```bash
-./run_obstacle.sh --port 8732 --no-open   # http://127.0.0.1:8732/
-```
-
-It uses the rough-terrain checkpoint shipped in `sim/assets/sdog_supermimic_rough.onnx`
-and the reference route in `sim/routes/obstacle_default.json`
-(regenerate with `./scripts/with_project_env.sh python scripts/make_route.py`).
-
-## Installation
+Obstacle mode shares the world but not the control stack: the arms stay stowed, cargo is
+untouched, and the mission decision tree/perception do not run. The elevation map and the
+route tracker are described in [`sim/docs/obstacle.md`](sim/docs/obstacle.md).
 
 ### Requirements
 
@@ -204,7 +164,6 @@ wrong interpreter.
 | Command | Purpose |
 | --- | --- |
 | `./run_sim.sh [--port 8731] [--no-open]` | start the mission simulator + web UI |
-| `./run_obstacle.sh [--port 8732] [--no-open]` | start the obstacle simulator + web UI |
 | `./scripts/setup_env.sh [--python-only]` | create the Conda env, optionally build CPU GLIM |
 | `./scripts/with_project_env.sh <cmd>` | run any command inside the project environment |
 | `./scripts/with_project_env.sh python scripts/check_sim.py` | scene / arm / grasp acceptance checks |
@@ -224,7 +183,6 @@ Useful simulator flags: `--port`, `--host`, `--width`, `--height`, `--no-open`,
 | Path | Responsibility |
 | --- | --- |
 | [`sim/app.py`](sim/app.py) | mission simulator loop, telemetry, GLIM integration |
-| [`sim/obstacle_app.py`](sim/obstacle_app.py) | obstacle simulator loop (route tracking, elevation map) |
 | [`sim/web_server.py`](sim/web_server.py) | HTTP front-end shared by both simulators |
 | [`sim/state.py`](sim/state.py) | shared front-end state (pose packet, telemetry, flags) |
 | [`sim/route.py`](sim/route.py) | reference trajectory + pure-pursuit tracker |
@@ -240,7 +198,7 @@ Useful simulator flags: `--port`, `--host`, `--width`, `--height`, `--no-open`,
 | [`sim/glim_bridge.py`](sim/glim_bridge.py) | bounded IPC bridge to the native GLIM process |
 | [`sim/minimap.py`](sim/minimap.py) | rendered tactical field map |
 | [`sim/config.py`](sim/config.py) | geometry, ports, scoring and sensor constants |
-| [`sim/web/`](sim/web) | mission dashboard (`index.html`), obstacle dashboard (`obstacle.html`) and the shared WASM + Three.js viewer |
+| [`sim/web/`](sim/web) | dashboard (`index.html`, `app.js`, mode-switched panels) and the shared WASM + Three.js viewer |
 | [`sim/routes/`](sim/routes) | hand-authored reference trajectories |
 | [`slam3d/`](slam3d) | GLIM build, patches, configs and validation |
 | [`scripts/`](scripts) | environment setup, checks, recording, asset vendoring |

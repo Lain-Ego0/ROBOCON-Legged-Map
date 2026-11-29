@@ -165,6 +165,13 @@ class DepthCloud:
         self._basis = _camera_basis
         self.camera_pitch = CAMERA_PITCH
         self.source_fov = (CAMERA_WIDTH, CAMERA_HEIGHT)
+        self.robot_mask = np.zeros(model.nbody, dtype=bool)
+        for body_id in range(model.nbody):
+            parent = body_id
+            while parent > 0 and parent != self.base_body:
+                parent = int(model.body_parentid[parent])
+            if parent == self.base_body:
+                self.robot_mask[body_id] = True
 
     def scan(self, base_pos: np.ndarray, base_quat: np.ndarray) -> np.ndarray:
         fwd, right, up = self._basis(base_quat)
@@ -180,6 +187,14 @@ class DepthCloud:
             self.model, self.data, origin, dirs.ravel(), None, True, int(self.base_body),
             self._geomid, self._dist, None, len(dirs), self.max_range)
         valid = (self._dist > 0.05) & (self._dist < self.max_range)
+        if np.any(valid):
+            # bodyexclude does not cover the robot's descendants; drop any
+            # point that landed on the robot itself.
+            bodies = self.model.geom_bodyid[self._geomid[valid]]
+            keep = ~self.robot_mask[bodies]
+            if not np.all(keep):
+                idx = np.flatnonzero(valid)[~keep]
+                valid[idx] = False
         if not np.any(valid):
             return np.zeros((0, 3))
         return origin + dirs[valid] * self._dist[valid][:, None]

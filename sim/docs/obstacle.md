@@ -1,12 +1,15 @@
-# 障碍赛前端设计与实现
+# 障碍赛模式设计与实现
 
-障碍赛是一个**独立的仿真前端**：独立页面、独立端口、独立 MuJoCo 世界，与任务赛
-（物流搬运）互不影响。两者只共享底层能力，不共享运行状态。
+障碍赛是**同一个仿真器页面里的一个模式**：在左上角“任务模式”里切到“障碍赛”，
+同一个进程、同一个 MuJoCo 世界、同一个 3D 视野，只更换策略、出生点、控制栈和面板。
 
 ```
-run_sim.sh        → python -m sim.app          → http://127.0.0.1:8731/  任务赛
-run_obstacle.sh   → python -m sim.obstacle_app → http://127.0.0.1:8732/  障碍赛
+./run_sim.sh --no-open    → http://127.0.0.1:8731/
+  任务模式：任务赛（决策树 + 双臂取放） / 障碍赛（参考轨迹 + 高程图） / 手动
 ```
+
+切换时 `_switch_mode()` 会重建运行态：机器人回到该模式的出生点、换上对应策略、
+复位高程图与轨迹进度、机械臂收拢；**不会重启进程，也不会重新加载 32 MB 场景**。
 
 ## 1. 分层
 
@@ -14,17 +17,17 @@ run_obstacle.sh   → python -m sim.obstacle_app → http://127.0.0.1:8732/  障
 | --- | --- | --- | --- |
 | 传输层 | [`sim/web_server.py`](../sim/web_server.py) | ✅ 共用 | ✅ 共用 |
 | 共享状态 | [`sim/state.py`](../sim/state.py) | ✅ | ✅ |
-| 场景编译 | [`sim/scene.py`](../sim/scene.py) `build("mission"\|"obstacle")` | 场地 + 机器人 + 双臂 + 8 箱 + 抓取约束 | 场地 + 机器人（无臂/无箱/无 weld） |
+| 场景编译 | [`sim/scene.py`](../sim/scene.py) | 同一个场景（场地 + 机器人 + 双臂 + 8 箱）；障碍赛模式下机械臂收拢、物资不参与 | ⬅ 同左 |
 | 策略驱动 | [`sim/robot.py`](../sim/robot.py) | flat 检查点 | rough 检查点（同一 47×5 观测） |
 | 定位 | [`sim/localization.py`](../sim/localization.py)、[`sim/glim_bridge.py`](../sim/glim_bridge.py) | GLIM 3D + 2D 诊断 | GLIM 3D |
 | 规划 / 跟踪 | [`sim/planning.py`](../sim/planning.py)、[`sim/route.py`](../sim/route.py) | A* + 纯跟踪（到取箱/归位点） | **参考轨迹** + 纯跟踪（人工给定折线） |
 | 地形 | [`sim/terrain.py`](../sim/terrain.py) | 不用 | 高程图 + 深度点云 + 地形限速 |
-| 任务逻辑 | [`sim/mission.py`](../sim/mission.py) / `sim/obstacle_app.py` | 决策树、取放状态机、计分 | 轨迹进度、地形守卫、日志 |
-| 页面 | `sim/web/index.html`+`app.js` | 任务面板 | `sim/web/obstacle.html`+`obstacle.js` |
+| 任务逻辑 | [`sim/mission.py`](../sim/mission.py) / `sim/app.py` | 决策树、取放状态机、计分 | 轨迹进度、地形守卫、日志 |
+| 页面 | `sim/web/index.html`+`app.js` | 任务面板（`.mission-only`） | 障碍面板（`.obstacle-only`），同一页面按模式显隐 |
 | 3D 渲染 | `sim/web/viewer.js`（WASM + Three.js） | ✅ 共用 | ✅ 共用 |
 
-**共用**：HTTP、位姿包、GLIM、策略驱动、MuJoCo 场景编译、3D 渲染、相机控制。
-**区分**：场景内容、策略权重、控制目标（取箱 vs 跟线）、感知用途（箱体检测 vs 高程图）、页面与端口。
+**共用**：世界与场景、HTTP、位姿包、GLIM、策略驱动、3D 渲染、相机控制、小地图。
+**区分**：策略权重（flat / rough）、出生点、控制栈（决策树 vs 轨迹跟踪）、地形/高程图、面板显隐。
 
 ## 2. 障碍赛数据流
 
@@ -77,11 +80,18 @@ MuJoCo 物理 500 Hz
 18×9 的扫描（1.7 × 0.8 m、0.1 m、前偏 0.6 m），与本体的 45 维 × 10 帧拼接；控制层、页面、
 轨迹跟踪都不需要改。
 
-## 5. 已知限制
+## 5. 与任务赛的隔离
+
+- 障碍赛模式下不跑任务决策树、不跑箱体感知、不跑机械臂任务；机械臂只做 `stow` 保持收拢。
+- 物资箱仍在场景里（同一世界），但障碍赛路线在场地西侧，箱子在仓库区，互不接触；
+  面板与遥测在障碍赛模式下隐藏物资/决策树内容。
+- 两套策略（flat / rough）同时加载在内存里，切换只换 `self.robot` 指针并复位观测历史。
+
+## 6. 已知限制
 
 - `rough` 是**盲策略**：高程图目前只影响"走哪里、走多快"，不改变步态/落脚点。
   真正的越障能力要等高程图策略接入。
-- 激光自碰撞点已从 3D 射线中剔除（`bodyexclude=base_link`）；若换成实机雷达，需要等效的
-  自车点过滤。
+- 激光自碰撞点已从点云里剔除：MuJoCo 的 `bodyexclude` 只排除那一个 body，不会排除子节点，
+  因此射线打完后按 `geom_bodyid` 过滤掉机器人子树（深度点云同样处理）。
 - 障碍赛区域的竖直特征少，GLIM 在该区域的鲁棒性依赖较密的激光（12 000 射线/圈）；
   射线条数过低时预处理会把点云降到 ~100 点，里程计随之发散。

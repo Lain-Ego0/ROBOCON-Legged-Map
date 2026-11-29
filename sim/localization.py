@@ -526,6 +526,11 @@ class LidarScanner3D:
                 parent = int(model.body_parentid[parent])
             if parent == base_id:
                 self.robot_bodies.add(body_id)
+        # bodyexclude only skips that exact body in MuJoCo's ray test, so the
+        # robot's own legs/arms still show up.  Mask them out after the cast.
+        self.robot_body_mask = np.zeros(model.nbody, dtype=bool)
+        for body_id in self.robot_bodies:
+            self.robot_body_mask[body_id] = True
 
     def reset(self):
         self.slice_index = 0
@@ -582,6 +587,12 @@ class LidarScanner3D:
             self.max_range,
         )
         valid = (distances >= 0.12) & (distances < self.max_range)
+        if np.any(valid):
+            hit_bodies = self.model.geom_bodyid[geom_ids[valid]]
+            keep = ~self.robot_body_mask[hit_bodies]
+            if not np.all(keep):
+                idx = np.flatnonzero(valid)[~keep]
+                valid[idx] = False
         if np.any(valid):
             noisy_distances = distances[valid] + self.rng.normal(0.0, self.noise_std, int(valid.sum()))
             self.point_parts.append(flat_local[valid] * noisy_distances[:, None])

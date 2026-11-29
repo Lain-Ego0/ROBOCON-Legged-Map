@@ -64,57 +64,21 @@ Python 进程以 50 Hz 负责物理、策略推理、感知与规划；浏览器
 
 ![任务过程](docs/media/mission.gif)
 
-### 两个独立前端
+### 一个页面，三种模式
 
-任务赛与障碍赛是**两个独立的仿真器**：各自的场景、策略、页面和端口，不共享世界、不共享状态。
+仪表盘里原地切换模式：同一个页面、同一个进程、同一个 MuJoCo 世界，只更换策略、出生点、
+控制栈和面板。
 
-| | 任务赛 | 障碍赛 |
-| --- | --- | --- |
-| 入口 | `python -m sim.app`（`./run_sim.sh`） | `python -m sim.obstacle_app`（`./run_obstacle.sh`） |
-| 页面 | <http://127.0.0.1:8731/> | <http://127.0.0.1:8732/> |
-| 场景 | 场地 + 机器人 + 双吸盘臂 + 8 箱 | 场地 + 机器人（无臂、无箱） |
-| 策略 | 平地检查点 | 粗糙地形检查点 |
-| 控制 | 决策树、取放状态机 | 参考轨迹跟踪 |
+| 模式 | 内容 |
+| --- | --- |
+| **任务赛** | 8 箱物资搬运，按规则书决策树计分 |
+| **障碍赛** | 跟踪人工给定的参考轨迹，用激光 + 深度构建 2.5D 高程图，在跨不过去的台阶前降速/停车（粗糙地形策略） |
+| **手动** | WASD + QE 驾驶，Shift 加速，自由探索 |
 
-障碍赛跟踪**人工给定的参考轨迹**（`sim/routes/*.json`），用激光 + 深度点云构建 2.5D 高程图，
-并据此在跨不过去的台阶前减速或停车。分层与共用/区分模块见
-[`sim/docs/obstacle.md`](sim/docs/obstacle.md)。
+![障碍赛模式](docs/media/obstacle.png)
 
-![障碍赛](docs/media/obstacle.png)
-
-任务赛页面仍保留手动驾驶（WASD + QE）用于自由探索。
-
-## 快速开始
-
-```bash
-git clone git@github.com:Lain-Ego0/ROBOCON-Legged-Map.git
-cd ROBOCON-Legged-Map
-
-# 只跑仿真（不构建 GLIM），最快看到场地
-./scripts/setup_env.sh --python-only
-./run_sim.sh --port 8731 --no-open
-```
-
-浏览器打开 <http://127.0.0.1:8731/>。在界面的场地态势里编辑并确认物资布置，然后点“启动自主任务”。
-
-完整 3D 定位链需要同时构建 CPU 版 GLIM——自主任务实际运行在这个模式下：
-
-```bash
-./scripts/setup_env.sh          # 创建环境、构建 GLIM 并做自检
-./run_sim.sh --port 8731 --no-open
-```
-
-障碍赛是第二个独立仿真器与页面：
-
-```bash
-./run_obstacle.sh --port 8732 --no-open   # http://127.0.0.1:8732/
-```
-
-它使用 `sim/assets/sdog_supermimic_rough.onnx`（粗糙地形检查点）和
-`sim/routes/obstacle_default.json`（参考轨迹，可用
-`./scripts/with_project_env.sh python scripts/make_route.py` 重新生成）。
-
-## 环境安装
+障碍赛与任务赛共用世界，但不共用控制栈：机械臂收拢、物资不参与、决策树与箱体感知不运行。
+高程图与轨迹跟踪的实现见 [`sim/docs/obstacle.md`](sim/docs/obstacle.md)。
 
 ### 依赖要求
 
@@ -186,7 +150,6 @@ cd ROBOCON-Legged-Map
 | 命令 | 作用 |
 | --- | --- |
 | `./run_sim.sh [--port 8731] [--no-open]` | 启动任务赛仿真与 Web 界面 |
-| `./run_obstacle.sh [--port 8732] [--no-open]` | 启动障碍赛仿真与 Web 界面 |
 | `./scripts/setup_env.sh [--python-only]` | 创建 Conda 环境，可选构建 CPU GLIM |
 | `./scripts/with_project_env.sh <cmd>` | 在项目环境内执行任意命令 |
 | `./scripts/with_project_env.sh python scripts/check_sim.py` | 场景 / 机械臂 / 抓取验收检查 |
@@ -205,7 +168,6 @@ cd ROBOCON-Legged-Map
 | 路径 | 职责 |
 | --- | --- |
 | [`sim/app.py`](sim/app.py) | 任务赛主循环、遥测、GLIM 位姿接入 |
-| [`sim/obstacle_app.py`](sim/obstacle_app.py) | 障碍赛主循环（轨迹跟踪、高程图） |
 | [`sim/web_server.py`](sim/web_server.py) | 两个前端共用的 HTTP 层 |
 | [`sim/state.py`](sim/state.py) | 前端共享状态（位姿包、遥测、标志位） |
 | [`sim/route.py`](sim/route.py) | 参考轨迹与纯跟踪器 |
@@ -221,7 +183,7 @@ cd ROBOCON-Legged-Map
 | [`sim/glim_bridge.py`](sim/glim_bridge.py) | 与原生 GLIM 进程之间的有界 IPC 桥 |
 | [`sim/minimap.py`](sim/minimap.py) | 战术场地地图渲染 |
 | [`sim/config.py`](sim/config.py) | 几何、端口、计分与传感器常量 |
-| [`sim/web/`](sim/web) | 任务赛仪表盘（`index.html`）、障碍赛仪表盘（`obstacle.html`）与共用的 WASM + Three.js 查看器 |
+| [`sim/web/`](sim/web) | 仪表盘（`index.html`、`app.js`，按模式切换面板）与共用的 WASM + Three.js 查看器 |
 | [`sim/routes/`](sim/routes) | 人工给定的参考轨迹 |
 | [`slam3d/`](slam3d) | GLIM 构建、补丁、配置与校验 |
 | [`scripts/`](scripts) | 环境安装、检查、录像、资源拉取脚本 |

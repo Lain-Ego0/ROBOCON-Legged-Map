@@ -54,15 +54,13 @@ HOME_ORDER = ("food", "tool", "instrument", "medicine")
 START_LOGISTICS = (7.60, 0.00, 0.34)
 START_OBSTACLE = (0.00, 0.00, 0.34)
 START_MANUAL = (7.60, 0.00, 0.34)
-# Obstacle front-end runs as an independent simulator/page on its own port.
-OBSTACLE_PORT = 8732
-START_OBSTACLE_COURSE = (0.00, 0.00, 0.34)
+# Obstacle mode shares the same world/page and switches in place.
 ROUTES = HERE / "routes"
 OBSTACLE_ROUTE_FILE = ROUTES / "obstacle_default.json"
 ELEVATION_RESOLUTION = 0.06
 # GLIM's preprocessor samples down to a fixed budget; the rough course has few
-# vertical features, so the obstacle front-end uses a denser spin (120 k rays/s)
-# to keep GICP alive where the arena is almost flat.
+# vertical features, so obstacle mode uses a denser spin (120 k rays/s) to keep
+# GICP alive where the arena is almost flat.
 OBSTACLE_LIDAR_RAYS = 12000
 
 # Free-space guidepoints used by the obstacle demonstration.  Each checkpoint

@@ -31,9 +31,12 @@ from .config import (
     CMD_LIMITS, HOST, HOME, HOME_ORDER, LIDAR3D_CHANNELS, LIDAR3D_MAX_RANGE,
     LIDAR3D_NOISE_STD, LIDAR3D_PROFILE, LIDAR3D_RAYS_PER_SCAN, LIDAR3D_SCAN_HZ,
     MISSION_SECONDS, OBSTACLE_CHECKPOINT_RADIUS, OBSTACLE_ROUTE, POLICY, PORT,
-    SCENE, START_LOGISTICS, START_MANUAL, START_OBSTACLE, STORAGE, TREE, WEB,
+    ELEVATION_RESOLUTION, LIDAR3D_RAYS_PER_SCAN, OBSTACLE_LIDAR_RAYS, OBSTACLE_ROUTE_FILE,
+    POLICY_OBSTACLE, SCENE, START_LOGISTICS, START_MANUAL, START_OBSTACLE, STORAGE, TREE, WEB,
 )
 from .glim_bridge import GLIMBridge
+from .route import ReferenceRoute, RouteTracker
+from .terrain import DepthCloud, ElevationMap
 from .localization import GLIMLocalizer, LidarScanner, LidarScanner3D
 from .minimap import render as render_map
 from .mission import MissionController, RuleScoring
@@ -56,9 +59,9 @@ MODES = {
         "spawn": START_LOGISTICS,
     },
     "obstacle": {
-        "label": "障碍赛 · 越障航线",
+        "label": "障碍赛 · 参考轨迹跟踪",
         "short": "障碍赛",
-        "description": "沿 8 个障碍的检查点自主行进，展示 S-Dog 策略与 GLIM 定位的越障表现。",
+        "description": "人工给定参考轨迹，机器人用 GLIM 定位跟踪，并按高程图在障碍前降速；使用粗糙地形策略。",
         "spawn": START_OBSTACLE,
     },
     "manual": {
@@ -68,100 +71,6 @@ MODES = {
         "spawn": START_MANUAL,
     },
 }
-
-
-class ObstacleTour:
-    def __init__(self, grid: OccupancyGrid, start):
-        self.grid = grid
-        self.index = 1
-        self.points = [(p[0], p[1]) for p in OBSTACLE_ROUTE]
-        self.labels = [p[2] for p in OBSTACLE_ROUTE]
-        self.scores = [p[3] for p in OBSTACLE_ROUTE]
-        self.reached = [True] + [False] * (len(self.points) - 1)
-        self.follower = PathFollower()
-        self.score = 0
-        self.logs = []
-        self.replans = 0
-        self.plan_failed = False
-        self.started = False
-        self.finished = False
-        self.elapsed = 0.0
-        self.start = tuple(start)
-        self._plan_next((start[0], start[1]))
-
-    def _plan_next(self, pose, extra_clearance=0):
-        if self.index >= len(self.points):
-            self.finished = True
-            self.follower.clear()
-            return
-        goal = self.points[self.index]
-        plan = self.grid.plan(pose, goal, extra_clearance=extra_clearance)
-        self.plan_failed = not plan.ok
-        self.follower.set(plan)
-
-    def start_tour(self):
-        self.started = True
-        self.elapsed = 0.0
-        self.log("越障航线启动", "start")
-
-    def log(self, text, kind="info"):
-        self.logs.append({"t": round(self.elapsed, 1), "kind": kind, "text": text})
-        self.logs = self.logs[-30:]
-
-    def step(self, pose, dt):
-        if not self.started or self.finished:
-            return np.zeros(3, dtype=np.float32)
-        self.elapsed += dt
-        if self.elapsed >= MISSION_SECONDS:
-            self.finished = True
-            self.follower.clear()
-            self.log("越障航线结束 · 180 s", "end")
-            return np.zeros(3, dtype=np.float32)
-        if self.plan_failed:
-            self.finished = True
-            self.log(f"無可行路徑 · {self.labels[self.index]}，停止航線", "warn")
-            return np.zeros(3, dtype=np.float32)
-        cmd, target, remain = self.follower.command(
-            pose, lookahead=0.58, speed=0.43, fine_distance=0.4, dt=dt)
-        if self.follower.stuck:
-            if self.replans >= 2:
-                self.finished = True
-                self.log(f"路徑停滯且重規劃失敗 · {self.labels[self.index]}", "warn")
-                return np.zeros(3, dtype=np.float32)
-            self.replans += 1
-            self._plan_next(pose[:2], extra_clearance=self.replans)
-            self.log(f"路徑停滯 · 擴大障礙間距並重規劃 {self.replans}/2", "warn")
-            return np.zeros(3, dtype=np.float32)
-        goal = self.points[self.index]
-        if remain < OBSTACLE_CHECKPOINT_RADIUS:
-            self.reached[self.index] = True
-            if self.scores[self.index]:
-                self.score += self.scores[self.index]
-            self.log(f"通过检查点 · {self.labels[self.index]} +{self.scores[self.index]}", "score")
-            self.index += 1
-            self.replans = 0
-            if self.index >= len(self.points):
-                self.finished = True
-                self.follower.clear()
-                return np.zeros(3, dtype=np.float32)
-            self._plan_next((pose[0], pose[1]))
-        return cmd
-
-    def telemetry(self):
-        task = {
-            "kind": "tour", "state": "done" if self.finished else "run",
-            "note": self.labels[self.index] if self.index < len(self.labels) else "完成",
-            "target": self.index, "elapsed": 0.0, "timeout": 0.0,
-        }
-        return {
-            "started": self.started, "finished": self.finished,
-            "time": round(self.elapsed, 2), "time_left": round(max(0.0, MISSION_SECONDS - self.elapsed), 1),
-            "decision_path": ["root", "empty", "pick_new"],
-            "node_states": {}, "reason": f"航线检查点 {self.index}/{len(self.points)}",
-            "action": "tour", "status": task["note"], "task": task,
-            "logs": self.logs, "bar_crossed": False, "carried": 0, "carry_limit": 2,
-            "score": self.score,
-        }
 
 
 class Simulator(threading.Thread):
@@ -195,7 +104,17 @@ class Simulator(threading.Thread):
         self.last_gt = None
         self.gt_history: deque = deque(maxlen=600)
         self.wall_start = time.monotonic()
-        self.tour: ObstacleTour | None = None
+        self.elevation: ElevationMap | None = None
+        self.depth_cloud: DepthCloud | None = None
+        self.route: ReferenceRoute | None = None
+        self.tracker: RouteTracker | None = None
+        self.policies: dict = {}
+        self.lidars3d: dict = {}
+        self.terrain_guard = {"rise": 0.0, "drop": 0.0, "known": 0.0,
+                              "blocked": False, "scale": 1.0}
+        self.obstacle_info: dict = {"progress": 0.0, "remain": 0.0, "cross_track": 0.0,
+                                    "heading_error": 0.0, "done": False, "lookahead": [0, 0]}
+        self.depth_clock = 0.0
         self.tick_durations: deque = deque(maxlen=400)
         self.tick_overruns = 0
         self.control_hz = 0.0
@@ -214,12 +133,36 @@ class Simulator(threading.Thread):
         if hasattr(model.opt, "ls_iterations"):
             model.opt.ls_iterations = 50
         self.data = mujoco.MjData(model)
-        self.robot = SdogPolicy(model, self.data, POLICY)
+        # One world, two policies: the mission keeps the flat checkpoint, the
+        # obstacle mode swaps in the rough-terrain checkpoint (same 47x5 blind
+        # observation, same PD gains), so switching modes needs no reload.
+        self.policies = {
+            "logistics": SdogPolicy(model, self.data, POLICY),
+            "manual": SdogPolicy(model, self.data, POLICY),
+            "obstacle": SdogPolicy(model, self.data, POLICY_OBSTACLE),
+        }
+        self.robot = self.policies["logistics"]
         self.arms = ArmController(model, self.data)
         self.cargo = CargoManager(model, self.data)
         self.grid = OccupancyGrid(model, self.data)
         self.lidar = LidarScanner(model, self.data)
-        self.lidar3d = LidarScanner3D(model, self.data)
+        # The rough course has almost no vertical structure; GLIM's preprocessor
+        # collapses the default 4k-ray cloud to ~100 points, so the obstacle
+        # policy is fed a denser spin.  Two scanners share the same model/data.
+        self.lidars3d = {
+            "logistics": LidarScanner3D(model, self.data, rays_per_scan=LIDAR3D_RAYS_PER_SCAN),
+            "manual": LidarScanner3D(model, self.data, rays_per_scan=LIDAR3D_RAYS_PER_SCAN),
+            "obstacle": LidarScanner3D(model, self.data, rays_per_scan=OBSTACLE_LIDAR_RAYS),
+        }
+        self.lidar3d = self.lidars3d["logistics"]
+        self.elevation = ElevationMap(ELEVATION_RESOLUTION)
+        self.depth_cloud = DepthCloud(model, self.data)
+        route_path = pathlib.Path(OBSTACLE_ROUTE_FILE)
+        if route_path.exists():
+            self.route = ReferenceRoute.from_json(route_path)
+        else:
+            self.route = ReferenceRoute.from_waypoints(OBSTACLE_ROUTE, name="obstacle-default")
+        self.tracker = RouteTracker(self.route)
         self.imu_accel_adr, self.imu_gyro_adr = self._sensor_addresses(model)
         self.scoring = RuleScoring()
         self.perception = PerceptionWorld(model, self.data, self.cargo)
@@ -295,6 +238,13 @@ class Simulator(threading.Thread):
                 "imu_hz": 500.0,
                 "hardware_target_point_rate_hz": 200000.0,
             },
+            "obstacle": {
+                "route": self.route.to_dict(),
+                "policy": POLICY_OBSTACLE.name,
+                "policy_note": "S-Dog SuperMimic rough, 47 obs x 5 history, blind",
+                "elevation": {"resolution": ELEVATION_RESOLUTION, "cols": 160, "rows": 64},
+                "spawn": list(START_OBSTACLE),
+            },
             "map_url": "/map.png",
             "scene_url": "/scene.mjb",
             "scene_version": self.state.scene_version,
@@ -334,8 +284,12 @@ class Simulator(threading.Thread):
         self.perception_clock = 0.0
         with self.state.lock:
             self.state.depth_jpeg = b""
+        self.robot = self.policies.get(self.mode, self.policies["logistics"])
+        self.lidar3d = self.lidars3d.get(self.mode, self.lidars3d["logistics"])
         pos, quat, _ = self.robot.pose()
         self.arms.reset(pos, quat)
+        for side in (1, -1):
+            self.arms.stow(side)
         self.localizer.reset(spawn[:2], 0.0)
         self.mission.reset(spawn[:2])
         self.mission.arms = self.arms
@@ -365,9 +319,15 @@ class Simulator(threading.Thread):
         self._last_command = np.zeros(3, dtype=np.float32)
         self.last_reloc_attempt = -10.0
         self.last_score = 0.0
-        self.tour = None
         if self.mode == "obstacle":
-            self.tour = ObstacleTour(self.grid, spawn[:2])
+            self.tracker.reset()
+            self.elevation.reset()
+            self.terrain_guard = {"rise": 0.0, "drop": 0.0, "known": 0.0,
+                                  "blocked": False, "scale": 1.0}
+            self.obstacle_info = {"progress": 0.0, "remain": round(self.route.length, 3),
+                                  "cross_track": 0.0, "heading_error": 0.0,
+                                  "done": False, "lookahead": [0.0, 0.0]}
+        self.depth_clock = 0.0
         self.auto_start_at = None
         with self.state.lock:
             self.state.error = None
@@ -387,8 +347,40 @@ class Simulator(threading.Thread):
         gyro = self.data.sensordata[self.imu_gyro_adr:self.imu_gyro_adr + 3].copy()
         self.imu_pending.append((stamp, accel, gyro))
         scan = self.lidar3d.capture_step(stamp)
-        if scan is not None and self.glim_bridge.submit(self.imu_pending, scan):
-            self.imu_pending = []
+        if scan is not None:
+            if self.mode == "obstacle" and self.elevation is not None:
+                self._integrate_scan(scan)
+            if self.glim_bridge.submit(self.imu_pending, scan):
+                self.imu_pending = []
+
+    def _integrate_scan(self, scan):
+        _, points, _ = scan
+        if len(points) == 0:
+            return
+        site = self.lidar3d.site_id
+        pos = self.data.site_xpos[site].copy()
+        rot = self.data.site_xmat[site].reshape(3, 3)
+        world = points[:, :3] @ rot.T + pos
+        base = self.data.qpos[self.robot.qpos_adr:self.robot.qpos_adr + 2]
+        self.elevation.integrate(world, base_xy=base, min_range=0.32)
+
+    def _terrain_speed(self, pose) -> float:
+        """Slow down when the reference line leaves the traversable envelope."""
+        look = self.route.point_at(min(self.route.length, self.tracker.s + 0.9))
+        base_h = self.elevation.height_at(float(pose[0]), float(pose[1]), unknown=0.0)
+        report = self.elevation.step_report((float(pose[0]), float(pose[1])), look, base_h)
+        scale = 1.0
+        if report["known"] < 0.25:
+            scale = 0.75
+        if report["rise"] > 0.18:
+            scale = 0.5
+        if report["rise"] > 0.30:
+            scale = 0.0
+        if report["drop"] > 0.30:
+            scale = min(scale, 0.55)
+        report["scale"] = scale
+        self.terrain_guard = report
+        return scale
 
     def _publish_pose(self):
         """Publish a compact binary pose packet for the WASM/Three.js viewer.
@@ -549,7 +541,7 @@ class Simulator(threading.Thread):
         # than the simulator's body pose.
         base_pos, base_quat, _ = self.robot.pose()
         self.perception_clock += dt
-        if self.perception_clock >= 1.0 / PERCEPTION_HZ - 1e-9:
+        if self.mode == "logistics" and self.perception_clock >= 1.0 / PERCEPTION_HZ - 1e-9:
             self.perception.update(base_pos, base_quat, float(self.data.time))
             self.perception_clock = 0.0
             panel = self.perception.panel_jpeg()
@@ -587,21 +579,19 @@ class Simulator(threading.Thread):
                     self.glim_pose[1] + vy * age,
                     (yaw + math.pi) % (2.0 * math.pi) - math.pi,
                 ])
-        # Automatic mission start only for the logistics demo.
-        if self.auto_start_at is not None and time.monotonic() >= self.auto_start_at:
-            self.auto_start_at = None
-            if self.mode == "logistics":
-                self.started = True
-                self.mission.start()
-            elif self.mode == "obstacle" and self.tour is not None:
-                self.started = True
-                self.tour.start_tour()
         if self.mode == "manual":
             cmd = self._manual_command()
         elif not glim_valid:
             cmd = np.zeros(3, dtype=np.float32)
-        elif self.mode == "obstacle" and self.tour is not None:
-            cmd = self.tour.step(navigation_pose, dt) if self.started else np.zeros(3, dtype=np.float32)
+            self.obstacle_info["done"] = self.tracker.done if self.tracker else False
+        elif self.mode == "obstacle":
+            if self.started:
+                scale = self._terrain_speed(navigation_pose)
+                cmd, self.obstacle_info = self.tracker.command(navigation_pose, speed_scale=scale)
+            else:
+                _, self.obstacle_info = self.tracker.command(navigation_pose, speed_scale=0.0)
+                self.obstacle_info["done"] = self.tracker.done
+                cmd = np.zeros(3, dtype=np.float32)
         else:
             cmd = self.mission.step(navigation_pose, self.robot, dt) if self.started else np.zeros(3, dtype=np.float32)
         cmd = np.asarray(cmd, dtype=np.float32)
@@ -614,7 +604,15 @@ class Simulator(threading.Thread):
         self.arms.step(dt, base_pos, base_quat)
 
         self.robot.infer_step(cmd, post_step=self._capture_slam_sensors)
-        self._record_robot_cargo_contacts()
+        if self.mode == "obstacle" and self.elevation is not None:
+            self.depth_clock += dt
+            if self.depth_clock >= 0.1:
+                self.depth_clock = 0.0
+                cloud = self.depth_cloud.scan(base_pos, base_quat)
+                base = self.data.qpos[self.robot.qpos_adr:self.robot.qpos_adr + 2]
+                self.elevation.integrate(cloud, base_xy=base, min_range=0.28)
+        if self.mode == "logistics":
+            self._record_robot_cargo_contacts()
         for record in self.glim_bridge.drain_poses():
             if record.get("generation") != self.glim_generation:
                 continue
@@ -711,10 +709,26 @@ class Simulator(threading.Thread):
         scan_small = [[round(float(p[0]), 3), round(float(p[1]), 3)] for p in scan[::step]]
         score = self.scoring.evaluate(self.cargo)
         mission_t = self.mission.telemetry()
-        if self.mode == "obstacle" and self.tour is not None:
-            tour = self.tour.telemetry()
-            mission_t.update(tour)
-            score = {"total": self.tour.score, "bar": 0, "items": [], "max": sum(p[3] for p in OBSTACLE_ROUTE), "battle": self.tour.score}
+        if self.mode == "obstacle":
+            info = self.obstacle_info
+            mission_t = {
+                "started": self.started,
+                "finished": bool(info.get("done")),
+                "time": round(float(self.data.time), 2),
+                "time_left": round(max(0.0, MISSION_SECONDS - float(self.data.time)), 1),
+                "decision_path": ["root", "obstacle", "route"],
+                "node_states": {"obstacle": "active", "route": "active"},
+                "reason": "跟踪参考轨迹 · 地形守卫限速",
+                "action": "route",
+                "status": "轨迹完成" if info.get("done") else ("跟踪中" if self.started else "待机"),
+                "task": {
+                    "kind": "route", "state": "done" if info.get("done") else ("run" if self.started else "idle"),
+                    "note": f"剩余 {info.get('remain', 0.0):.1f} m", "target": None,
+                    "elapsed": 0.0, "timeout": 0.0,
+                },
+                "logs": [], "bar_crossed": False, "carried": 0, "carry_limit": 2,
+            }
+            score = {"total": 0, "bar": 0, "items": [], "max": 0, "battle": 0}
         path = []
         target = None
         task = None
@@ -725,13 +739,10 @@ class Simulator(threading.Thread):
                 path = [[round(x, 2), round(y, 2)] for x, y in follower.plan.points[::2]]
                 if follower.plan.points:
                     target = list(follower.plan.points[-1])
-        elif self.mode == "obstacle" and self.tour is not None:
+        elif self.mode == "obstacle":
             task = mission_t.get("task")
-            follower = self.tour.follower
-            if follower.plan is not None:
-                path = [[round(x, 2), round(y, 2)] for x, y in follower.plan.points[::2]]
-                if follower.plan.points:
-                    target = list(follower.plan.points[-1])
+            path = [[round(float(x), 2), round(float(y), 2)] for x, y in self.route.points[::2]]
+            target = list(self.obstacle_info.get("lookahead", [0.0, 0.0]))
         telemetry = {
             "ok": True,
             "server_time": time.time(),
@@ -782,6 +793,30 @@ class Simulator(threading.Thread):
                 "glim_aligned": aligned is not None,
                 "guard": self._glim_guard_reason,
                 "glim_localizer_delta": None if self._glim_localizer_delta is None else round(float(self._glim_localizer_delta), 3),
+            },
+            "obstacle": {
+                "route": {
+                    "name": self.route.name,
+                    "progress": round(float(self.obstacle_info.get("progress", 0.0)), 3),
+                    "remain": round(float(self.obstacle_info.get("remain", 0.0)), 3),
+                    "total": round(self.route.length, 2),
+                    "cross_track": round(float(self.obstacle_info.get("cross_track", 0.0)), 3),
+                    "heading_error": round(float(self.obstacle_info.get("heading_error", 0.0)), 2),
+                    "lookahead": [round(float(v), 3) for v in self.obstacle_info.get("lookahead", (0.0, 0.0))],
+                    "done": bool(self.obstacle_info.get("done", False)),
+                    "points": [[round(float(x), 2), round(float(y), 2)] for x, y in self.route.points[::2]],
+                },
+                "terrain": {
+                    "resolution": ELEVATION_RESOLUTION,
+                    "known_ratio": round(float(np.mean(self.elevation.hits > 0)), 3),
+                    "rise": round(float(self.terrain_guard.get("rise", 0.0)), 3),
+                    "drop": round(float(self.terrain_guard.get("drop", 0.0)), 3),
+                    "blocked": bool(self.terrain_guard.get("blocked", False)),
+                    "speed_scale": round(float(self.terrain_guard.get("scale", 1.0)), 2),
+                    "grid": np.asarray(self.elevation.downsampled(160, 64), dtype=float).T.tolist(),
+                    "rows": 64, "cols": 160,
+                },
+                "policy": POLICY_OBSTACLE.name,
             },
             "cargo": self.cargo.snapshot(),
             "arms": [
@@ -837,8 +872,6 @@ class Simulator(threading.Thread):
                     self.state.paused = False
                     if self.mode == "logistics":
                         self.mission.start()
-                    elif self.tour is not None:
-                        self.tour.start_tour()
                 elif action == "pause":
                     self.state.paused = True
                 elif action == "resume":
