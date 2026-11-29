@@ -78,7 +78,9 @@ Python 进程以 50 Hz 负责物理、策略推理、感知与规划；浏览器
 ![障碍赛模式](docs/media/obstacle.png)
 
 障碍赛与任务赛共用世界，但不共用控制栈：机械臂收拢、物资不参与、决策树与箱体感知不运行。
-高程图与轨迹跟踪的实现见 [`sim/docs/obstacle.md`](sim/docs/obstacle.md)。
+场地态势图上可切换“任务赛 / 障碍赛”视野；障碍赛模式下直接用鼠标在地图上画参考轨迹
+（应用 / 撤销 / 清除），机器人随后按它跟踪。高程图与轨迹跟踪的实现见
+[`sim/docs/obstacle.md`](sim/docs/obstacle.md)。
 
 ### 依赖要求
 

@@ -148,16 +148,26 @@
         <div class="card-head">
           <h2>场地态势</h2>
           <div class="map-tools">
-            <button id="btnLayoutEdit" title="拖动小地图中的物块调整位置">编辑物资</button>
-            <button id="btnLayoutConfirm" hidden>确认布置</button>
-            <div class="map-tabs"><button class="on" data-view="task">任务区</button><button data-view="full">全场</button></div>
+            <button id="btnLayoutEdit" class="mission-only" title="拖动小地图中的物块调整位置">编辑物资</button>
+            <button id="btnLayoutConfirm" class="mission-only" hidden>确认布置</button>
+            <div class="map-tabs"><button class="on" data-view="mission">任务赛</button><button data-view="obstacle">障碍赛</button></div>
           </div>
         </div>
-        <div class="minimap-box"><canvas id="minimap"></canvas><div class="map-overlay" id="mapLabel">TASK FIELD</div></div>
+        <div class="minimap-box"><canvas id="minimap"></canvas><div class="map-overlay" id="mapLabel">MISSION FIELD</div></div>
         <div class="layout-hint" id="layoutHint" hidden>拖动物块布置 · 靠近红色存放位自动吸附</div>
-        <div class="map-legend">
+        <div class="route-tools obstacle-only">
+          <button id="btnRouteApply" class="primary">应用轨迹</button>
+          <button id="btnRouteUndo">撤销</button>
+          <button id="btnRouteClear">清除</button>
+          <span id="routeHint">按住左键在地图上画参考轨迹</span>
+        </div>
+        <div class="map-legend mission-only">
           <span><i class="sw robot"></i>机器人</span><span><i class="sw path"></i>规划路径</span>
           <span><i class="sw scan"></i>LiDAR</span><span><i class="sw zone"></i>归位区</span>
+        </div>
+        <div class="map-legend obstacle-only">
+          <span><i class="sw robot"></i>机器人</span><span><i class="sw route"></i>参考轨迹</span>
+          <span><i class="sw scan"></i>LiDAR</span><span><i class="sw draft"></i>绘制中</span>
         </div>
       </section>
 

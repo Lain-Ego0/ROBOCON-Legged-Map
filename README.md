@@ -88,8 +88,11 @@ only the policy, spawn, control stack and panels change.
 ![Obstacle mode](docs/media/obstacle.png)
 
 Obstacle mode shares the world but not the control stack: the arms stay stowed, cargo is
-untouched, and the mission decision tree/perception do not run. The elevation map and the
-route tracker are described in [`sim/docs/obstacle.md`](sim/docs/obstacle.md).
+untouched, and the mission decision tree/perception do not run. The tactical map switches
+between the **mission** and **obstacle** fields; in obstacle mode you draw the reference
+route directly on the map with the mouse (apply / undo / clear), and the robot tracks it.
+The elevation map and the route tracker are described in
+[`sim/docs/obstacle.md`](sim/docs/obstacle.md).
 
 ### Requirements
 

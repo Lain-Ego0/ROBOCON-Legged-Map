@@ -856,6 +856,9 @@ class Simulator(threading.Thread):
         self._last_command = cmd
 
 
+    def _log_route(self, points):
+        print(f"[sim] obstacle route drawn: {len(points)} waypoints", flush=True)
+
     # ------------------------------------------------------------- HTTP API
     def api_post(self, path, payload):
         """Mission-specific POST endpoints; camera/keys live in the web layer."""
@@ -911,6 +914,35 @@ class Simulator(threading.Thread):
             if not self.state.layout_applied.wait(timeout=3.0):
                 return {"error": "仿真未能应用物资布置"}, 503
             return {"ok": True}, 200
+        if path == "/api/route":
+            raw = payload.get("points")
+            if not isinstance(raw, list) or not (2 <= len(raw) <= 600):
+                return {"error": "轨迹至少需要 2 个点"}, 400
+            points = []
+            try:
+                for item in raw:
+                    x, y = float(item[0]), float(item[1])
+                    if not (-7.2 <= x <= 7.6 and -3.1 <= y <= 3.1):
+                        raise ValueError("轨迹点必须在障碍赛场地内")
+                    points.append((x, y))
+            except (TypeError, ValueError, IndexError) as exc:
+                return {"error": str(exc) or "轨迹点无效"}, 400
+            cruise = float(payload.get("cruise", 0.5))
+            cruise = max(0.15, min(0.9, cruise))
+            with self.state.lock:
+                self.route = ReferenceRoute.from_waypoints(points, cruise=cruise,
+                                                           step=0.12, name="drawn")
+                self.tracker = RouteTracker(self.route)
+                self.tracker.reset()
+                self.obstacle_info = {"progress": 0.0, "remain": round(self.route.length, 3),
+                                      "cross_track": 0.0, "heading_error": 0.0,
+                                      "done": False, "lookahead": [0.0, 0.0]}
+                self.terrain_guard = {"rise": 0.0, "drop": 0.0, "known": 0.0,
+                                      "blocked": False, "scale": 1.0}
+                self.started = False
+                self.state.config.setdefault("obstacle", {})["route"] = self.route.to_dict()
+            self._log_route(points)
+            return {"ok": True, "route": self.route.to_dict()}, 200
         if path == "/api/mode":
             mode = payload.get("mode")
             if mode not in MODES:

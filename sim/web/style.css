@@ -46,7 +46,7 @@ button{font-family:inherit}
 .btn.on{border-color:var(--mint);color:var(--mint)}
 
 /* layout */
-.layout{display:grid;grid-template-columns:288px minmax(0,1fr) 366px;gap:12px;flex:1;min-height:0}
+.layout{display:grid;grid-template-columns:288px minmax(0,1fr) 404px;gap:12px;flex:1;min-height:0}
 .col{display:flex;flex-direction:column;gap:12px;min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:#243a50 transparent}
 .col::-webkit-scrollbar{width:5px}.col::-webkit-scrollbar-thumb{background:#243a50;border-radius:4px}
 .card{background:#111a22;border:1px solid #2a3944;
@@ -172,13 +172,21 @@ button{font-family:inherit}
 .map-tabs button{border:0;background:transparent;color:var(--dim);font-size:9px;font-weight:700;padding:4px 7px;border-radius:5px;cursor:pointer}
 .map-tabs button.on{background:rgba(89,239,199,.14);color:var(--mint)}
 .minimap-box{position:relative;border-radius:10px;overflow:hidden;border:1px solid rgba(90,140,170,.18);background:#060a10}
-#minimap{display:block;width:100%;height:228px}
+#minimap{display:block;width:100%;height:330px}
 .map-overlay{position:absolute;left:8px;bottom:7px;font:700 8px var(--mono);letter-spacing:.16em;color:rgba(180,220,240,.55);
   background:rgba(2,7,12,.55);padding:3px 6px;border-radius:4px}
 .map-legend{display:flex;flex-wrap:wrap;gap:9px;margin-top:8px;font-size:9px;color:var(--dim)}
 .map-legend span{display:flex;align-items:center;gap:4px}
 .sw{width:8px;height:8px;border-radius:2px;display:inline-block}
 .sw.robot{background:var(--mint);border-radius:50%}.sw.path{background:var(--cyan)}.sw.scan{background:#5f7d94}.sw.zone{background:var(--amber)}
+.sw.route{background:#59efc7}.sw.draft{background:#f4b35a}
+.route-tools{display:flex;gap:6px;align-items:center;margin-top:8px}
+.route-tools button{border:1px solid var(--line);background:rgba(12,22,32,.8);color:var(--text);font-size:9.5px;
+  font-weight:700;padding:5px 9px;border-radius:6px;cursor:pointer}
+.route-tools button.primary{border-color:rgba(89,239,199,.55);color:var(--mint);background:rgba(89,239,199,.10)}
+.route-tools span{margin-left:auto;font-size:9px;color:var(--dim)}
+#minimap.route-editing{cursor:crosshair;touch-action:none}
+body.mode-obstacle .map-card{flex:1 1 auto}
 
 .depth-card .card-head{margin-bottom:8px}
 .depth-frame{position:relative;width:100%;background:#03070c;border:1px solid var(--line);border-radius:8px;overflow:hidden;aspect-ratio:330/106}
