@@ -77,6 +77,8 @@
     bindControls();
     poll();
     setInterval(poll, 120);
+    pollDepth();
+    setInterval(pollDepth, 250);
   }
 
   function buildModeButtons() {
@@ -347,6 +349,35 @@
     drawMap();
   }
 
+  // ------------------------------------------------------- depth camera panel
+  function renderPerception(p) {
+    if (!p) return;
+    const dets = Array.isArray(p.detections) ? p.detections : [];
+    const age = p.age == null ? "--" : `${Number(p.age).toFixed(2)} s`;
+    $("#depthMeta").textContent = `D435i · ${p.hz ?? 10} Hz · ${dets.length} 个箱体 · 帧龄 ${age}`;
+    const host = $("#depthDets");
+    host.innerHTML = "";
+    for (const det of dets.slice(0, 6)) {
+      const cat = config.categories.find((c) => c.id === det.category);
+      const chip = document.createElement("span");
+      chip.className = "depth-chip";
+      chip.style.borderLeftColor = cat?.color || "#59efc7";
+      const pos = det.position || [0, 0, 0];
+      chip.innerHTML = `${cat?.zh || det.category} (${Number(pos[0]).toFixed(2)},${Number(pos[1]).toFixed(2)})
+        <em>${Number(det.confidence ?? 0).toFixed(2)}</em>`;
+      host.appendChild(chip);
+    }
+  }
+
+  function pollDepth() {
+    const img = $("#depthImage");
+    if (!img) return;
+    const url = `/api/perception.jpg?t=${Date.now()}`;
+    img.onload = () => { $("#depthEmpty").classList.add("hidden"); };
+    img.onerror = () => { $("#depthEmpty").classList.remove("hidden"); };
+    img.src = url;
+  }
+
   // ------------------------------------------------------------------ poll
   async function poll() {
     let s;
@@ -424,6 +455,7 @@
     // Decision tree
     updateTree(d.decision_path, d.node_states);
     $("#decisionReason").textContent = d.reason || "等待决策树";
+    renderPerception(state.perception);
     if (task) {
       const labels = { pick: "取箱任务", deliver: "投放任务", return: "返回任务", tour: "航线任务" };
       $("#taskName").textContent = labels[task.kind] || task.kind || "任务";

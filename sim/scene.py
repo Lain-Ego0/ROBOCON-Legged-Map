@@ -213,7 +213,7 @@ def build() -> pathlib.Path:
     # base_link so the browser's dynamic-body path follows the robot.
     camera_pod = (
         '    <geom name="perception_camera_geom" type="box" '
-        'size="0.030 0.050 0.022" pos="0.10 0 0.38" '
+        'size="0.045 0.0125 0.0125" pos="0.06 0 0.26" '
         'rgba="0.06 0.07 0.09 1" contype="0" conaffinity="0"/>'
     )
     robot_with_arms = (

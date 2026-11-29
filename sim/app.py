@@ -96,6 +96,7 @@ class SimState:
         self.keys: set[str] = set()
         self.telemetry: dict = {"ok": False}
         self.map_png = b""
+        self.depth_jpeg = b""
         self.config: dict = {}
         self.error: str | None = None
 
@@ -325,6 +326,7 @@ class Simulator(threading.Thread):
                 "sensor": "depth-raycast",
                 "hz": PERCEPTION_HZ,
                 "mount_m": list(CAMERA_OFFSET),
+                "model": "Intel RealSense D435i (depth stream)",
                 "fov_deg": [round(math.degrees(CAMERA_FOV_X), 1), round(math.degrees(CAMERA_FOV_Y), 1)],
                 "resolution": [CAMERA_WIDTH, CAMERA_HEIGHT],
                 "control_source": "box world model; data.xpos is never used for arm targeting",
@@ -350,6 +352,8 @@ class Simulator(threading.Thread):
         self.cargo.reset()
         self.perception.reset()
         self.perception_clock = 0.0
+        with self.state.lock:
+            self.state.depth_jpeg = b""
         pos, quat, _ = self.robot.pose()
         self.arms.reset(pos, quat)
         self.localizer.reset(spawn[:2], 0.0)
@@ -501,6 +505,9 @@ class Simulator(threading.Thread):
         if self.perception_clock >= 1.0 / PERCEPTION_HZ - 1e-9:
             self.perception.update(base_pos, base_quat, float(self.data.time))
             self.perception_clock = 0.0
+            panel = self.perception.panel_jpeg()
+            with self.state.lock:
+                self.state.depth_jpeg = panel
         # A native GLIM restart gets a new generation.  Drop the stale pose and
         # re-anchor the next estimate to the 2-D localizer instead of jumping
         # the robot back to the spawn point.
@@ -791,6 +798,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._file(WEB / "style.css", "text/css; charset=utf-8")
         if path == "/static/app.js":
             return self._file(WEB / "app.js", "application/javascript; charset=utf-8")
+        if path == "/api/perception.jpg":
+            body = self.state.depth_jpeg
+            if not body:
+                self.send_error(503, "waiting for depth frame")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path == "/map.png":
             body = self.state.map_png
             self.send_response(200)
