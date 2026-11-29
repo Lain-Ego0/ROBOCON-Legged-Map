@@ -73,9 +73,22 @@ class SimHTTPHandler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------------- GET
     def do_GET(self):
+        try:
+            self._get()
+        except (BrokenPipeError, ConnectionResetError):
+            raise
+        except Exception as exc:  # noqa: BLE001 - never leave an empty reply
+            self.log_error("GET %s failed: %r", self.path, exc)
+            try:
+                self.send_error(500, f"{type(exc).__name__}: {exc}")
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _get(self):
         path = urlparse(self.path).path
         if path == "/":
-            return self._file(WEB / self.sim.PAGE, "text/html; charset=utf-8")
+            page = getattr(self.sim, "PAGE", "index.html")
+            return self._file(WEB / page, "text/html; charset=utf-8")
         if path == "/static/style.css":
             return self._file(WEB / "style.css", "text/css; charset=utf-8")
         if path == "/api/config":

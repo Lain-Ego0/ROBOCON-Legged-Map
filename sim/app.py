@@ -165,6 +165,9 @@ class ObstacleTour:
 
 
 class Simulator(threading.Thread):
+    # which HTML page the shared HTTP layer serves at "/"
+    PAGE = "index.html"
+
     def __init__(self, state: SimState, args):
         super().__init__(name="robocon-sim", daemon=True)
         self.state = state
