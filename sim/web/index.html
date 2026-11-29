@@ -23,7 +23,6 @@
       <div class="stat mission-only"><span>实时得分</span><b id="score">0</b><i>RULE-BASED</i></div>
       <div class="stat mission-only"><span>载运状态</span><b id="carry">0 / 2</b><i id="carrySub">空载</i></div>
       <div class="stat obstacle-only"><span>轨迹进度</span><b id="routeProgress">0.0 / 0.0</b><i>METERS</i></div>
-      <div class="stat obstacle-only"><span>地形限速</span><b id="terrainScale">1.00</b><i id="terrainNote">CLEAR</i></div>
       <div class="stat"><span>定位状态</span><b id="locState" class="mint">TRACKING</b><i id="locErr">误差 --</i></div>
     </div>
     <div class="head-actions">
@@ -54,15 +53,6 @@
         <div class="kv"><span>航向偏差</span><b id="kvHead">--</b></div>
         <div class="kv"><span>速度指令</span><b id="kvCmd">--</b></div>
         <p class="hint">参考轨迹见 <code>sim/routes/*.json</code>；机器人用 GLIM 位姿做纯跟踪。</p>
-      </section>
-
-      <section class="card obstacle-only">
-        <div class="card-head"><h2>地形守卫</h2><span class="tag">TERRAIN</span></div>
-        <div class="kv"><span>前方抬升</span><b id="kvRise">--</b></div>
-        <div class="kv"><span>前方落差</span><b id="kvDrop">--</b></div>
-        <div class="kv"><span>栅格置信</span><b id="kvKnown">--</b></div>
-        <div class="kv"><span>限速系数</span><b id="kvScale">--</b></div>
-        <p class="hint">高程图来自激光 + 深度点云；抬升/落差超阈值时降速或停车。</p>
       </section>
 
       <section class="card grow mission-only">

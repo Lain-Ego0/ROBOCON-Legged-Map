@@ -61,7 +61,7 @@ MODES = {
     "obstacle": {
         "label": "障碍赛 · 参考轨迹跟踪",
         "short": "障碍赛",
-        "description": "人工给定参考轨迹，机器人用 GLIM 定位跟踪，并按高程图在障碍前降速；使用粗糙地形策略。",
+        "description": "人工给定参考轨迹，机器人用 GLIM 定位做纯跟踪；高程图仅用于可视化，不参与限速。",
         "spawn": START_OBSTACLE,
     },
     "manual": {
@@ -110,12 +110,8 @@ class Simulator(threading.Thread):
         self.tracker: RouteTracker | None = None
         self.policies: dict = {}
         self.lidars3d: dict = {}
-        self.terrain_guard = {"rise": 0.0, "drop": 0.0, "gradient": 0.0, "known": 0.0,
-                              "blocked": False, "scale": 1.0}
         self._obstacle_stuck_since: float | None = None
         self._obstacle_last_xy: np.ndarray | None = None
-        self._backoff_until = -1.0
-        self._obstacle_stuck_strikes = 0
         self.obstacle_info: dict = {"progress": 0.0, "remain": 0.0, "cross_track": 0.0,
                                     "heading_error": 0.0, "done": False, "lookahead": [0, 0]}
         self.depth_clock = 0.0
@@ -329,12 +325,8 @@ class Simulator(threading.Thread):
             if self.tracker is not None:
                 self.tracker.reset()
             self.elevation.reset()
-            self.terrain_guard = {"rise": 0.0, "drop": 0.0, "gradient": 0.0, "known": 0.0,
-                                  "blocked": False, "scale": 1.0}
             self._obstacle_stuck_since = None
             self._obstacle_last_xy = None
-            self._backoff_until = -1.0
-            self._obstacle_stuck_strikes = 0
             self.obstacle_info = {"progress": 0.0,
                                   "remain": round(self.route.length, 3) if self.route else 0.0,
                                   "cross_track": 0.0, "heading_error": 0.0,
@@ -375,28 +367,6 @@ class Simulator(threading.Thread):
         world = points[:, :3] @ rot.T + pos
         base = self.data.qpos[self.robot.qpos_adr:self.robot.qpos_adr + 2]
         self.elevation.integrate(world, base_xy=base, min_range=0.32)
-
-    def _terrain_speed(self, pose) -> float:
-        """Slow down when the reference line leaves the traversable envelope."""
-        if self.route is None or self.tracker is None:
-            return 1.0
-        look = self.route.point_at(min(self.route.length, self.tracker.s + 0.9))
-        base_h = self.elevation.height_at(float(pose[0]), float(pose[1]), unknown=0.0)
-        report = self.elevation.step_report((float(pose[0]), float(pose[1])), look, base_h)
-        scale = 1.0
-        if report["known"] < 0.25:
-            scale = 0.75
-        if report["rise"] > 0.18:
-            scale = 0.5
-        # Only a real step (steep local gradient) stops the robot; ramps and
-        # the obstacle-course climbs are slowed, not refused.
-        if report["blocked"]:
-            scale = 0.0
-        if report["drop"] > 0.40:
-            scale = min(scale, 0.55)
-        report["scale"] = scale
-        self.terrain_guard = report
-        return scale
 
     def _publish_pose(self):
         """Publish a compact binary pose packet for the WASM/Three.js viewer.
@@ -604,37 +574,28 @@ class Simulator(threading.Thread):
             now = float(self.data.time)
             pos_xy = np.array([self.data.qpos[self.robot.qpos_adr],
                                self.data.qpos[self.robot.qpos_adr + 1]])
-            if now < self._backoff_until:
-                cmd = np.array([-0.30, 0.0, 0.0], dtype=np.float32)
-            elif self.tracker is None:
+            if self.tracker is None:
                 cmd = np.zeros(3, dtype=np.float32)
             elif self.started:
-                scale = self._terrain_speed(navigation_pose)
-                cmd, self.obstacle_info = self.tracker.command(navigation_pose, speed_scale=scale)
+                # Obstacle mode is pure reference tracking: the elevation map is
+                # a visual aid only and never changes the commanded speed.
+                cmd, self.obstacle_info = self.tracker.command(navigation_pose, speed_scale=1.0)
             else:
                 _, self.obstacle_info = self.tracker.command(navigation_pose, speed_scale=0.0)
                 self.obstacle_info["done"] = self.tracker.done
                 cmd = np.zeros(3, dtype=np.float32)
-            if (self.started and now >= self._backoff_until
-                    and not (self.tracker is not None and self.tracker.done)):
+            # Advisory only: the obstacle controller keeps tracking; no stop.
+            if self.started and self.tracker is not None and not self.tracker.done:
                 if (self._obstacle_last_xy is None
                         or float(np.linalg.norm(pos_xy - self._obstacle_last_xy)) > 0.05):
                     self._obstacle_last_xy = pos_xy
                     self._obstacle_stuck_since = None
                 elif self._obstacle_stuck_since is None:
                     self._obstacle_stuck_since = now
-                elif now - self._obstacle_stuck_since > 3.0:
-                    self._obstacle_stuck_since = None
+                elif now - self._obstacle_stuck_since > 6.0:
+                    self._obstacle_stuck_since = now
                     self._obstacle_last_xy = None
-                    self._obstacle_stuck_strikes += 1
-                    if self._obstacle_stuck_strikes == 1:
-                        self._backoff_until = now + 0.6
-                        self.mission.log("前进受阻 · 后退重试", "warn")
-                        cmd = np.array([-0.30, 0.0, 0.0], dtype=np.float32)
-                    else:
-                        self.started = False
-                        self.mission.log("前方地形无法通过 · 已停止跟踪，请重新绘制轨迹", "warn")
-                        cmd = np.zeros(3, dtype=np.float32)
+                    self.mission.log("底盘 6 s 无位移 · 仍在尝试，必要时调整轨迹", "warn")
         else:
             cmd = self.mission.step(navigation_pose, self.robot, dt) if self.started else np.zeros(3, dtype=np.float32)
         cmd = np.asarray(cmd, dtype=np.float32)
@@ -761,7 +722,7 @@ class Simulator(threading.Thread):
                 "time_left": round(max(0.0, MISSION_SECONDS - float(self.data.time)), 1),
                 "decision_path": ["root", "obstacle", "route"],
                 "node_states": {"obstacle": "active", "route": "active"},
-                "reason": "跟踪参考轨迹 · 地形守卫限速",
+                "reason": "跟踪参考轨迹",
                 "action": "route",
                 "status": "轨迹完成" if info.get("done") else ("跟踪中" if self.started else "待机"),
                 "task": {
@@ -852,11 +813,6 @@ class Simulator(threading.Thread):
                 "terrain": {
                     "resolution": ELEVATION_RESOLUTION,
                     "known_ratio": round(float(np.mean(self.elevation.hits > 0)), 3),
-                    "rise": round(float(self.terrain_guard.get("rise", 0.0)), 3),
-                    "drop": round(float(self.terrain_guard.get("drop", 0.0)), 3),
-                    "gradient": round(float(self.terrain_guard.get("gradient", 0.0)), 2),
-                    "blocked": bool(self.terrain_guard.get("blocked", False)),
-                    "speed_scale": round(float(self.terrain_guard.get("scale", 1.0)), 2),
                     "grid": np.asarray(self.elevation.downsampled(160, 64), dtype=float).T.tolist(),
                     "rows": 64, "cols": 160,
                 },
@@ -983,8 +939,6 @@ class Simulator(threading.Thread):
                 self.obstacle_info = {"progress": 0.0, "remain": round(self.route.length, 3),
                                       "cross_track": 0.0, "heading_error": 0.0,
                                       "done": False, "lookahead": [0.0, 0.0]}
-                self.terrain_guard = {"rise": 0.0, "drop": 0.0, "known": 0.0,
-                                      "blocked": False, "scale": 1.0}
                 self.started = False
                 self.state.config.setdefault("obstacle", {})["route"] = self.route.to_dict()
             self._log_route(points)

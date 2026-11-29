@@ -559,12 +559,6 @@
     $("#kvHead").textContent = `${(route.heading_error || 0).toFixed(1)}°`;
     const cmd = state.robot?.command || [0, 0, 0];
     $("#kvCmd").textContent = `vx ${cmd[0].toFixed(2)} · ωz ${cmd[2].toFixed(2)}`;
-    $("#kvRise").textContent = `${(terrain.rise || 0).toFixed(3)} m`;
-    $("#kvDrop").textContent = `${(terrain.drop || 0).toFixed(3)} m`;
-    $("#kvKnown").textContent = `${Math.round((terrain.known_ratio || 0) * 100)} %`;
-    $("#kvScale").textContent = `${(terrain.speed_scale ?? 1).toFixed(2)}`;
-    $("#terrainScale").textContent = `${(terrain.speed_scale ?? 1).toFixed(2)}`;
-    $("#terrainNote").textContent = terrain.blocked ? "BLOCKED" : ((terrain.speed_scale ?? 1) < 0.9 ? "SLOW" : "CLEAR");
     $("#elevTag").textContent = `${terrain.resolution ?? 0.06} m`;
     drawElevation(terrain, route);
   }

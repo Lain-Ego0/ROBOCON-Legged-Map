@@ -82,7 +82,7 @@ only the policy, spawn, control stack and panels change.
 | Mode | What it does |
 | --- | --- |
 | **Mission** | 8-box logistics run with the rule-book scoring tree |
-| **Obstacle** | Tracks a hand-authored reference route, builds a 2.5-D elevation map from LiDAR + depth and slows/stops before steps it cannot clear (rough-terrain policy) |
+| **Obstacle** | Tracks a hand-authored reference route with the rough-terrain policy; the LiDAR + depth elevation map is a visual aid only and does not limit the commanded speed |
 | **Manual** | WASD + QE driving with a speed boost, for free exploration |
 
 ![Obstacle mode](docs/media/obstacle.png)
