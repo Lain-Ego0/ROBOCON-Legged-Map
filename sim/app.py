@@ -211,6 +211,10 @@ class Simulator(threading.Thread):
         self._last_command = np.zeros(3, dtype=np.float32)
         self.last_reloc_attempt = -10.0
         self.lost_handled = False
+        self._last_glim_pose: np.ndarray | None = None
+        self._glim_bad_since: float | None = None
+        self._glim_guard_reason: str | None = None
+        self._glim_localizer_delta: float | None = None
         self.distance = 0.0
         self.last_gt = None
         self.gt_history: deque = deque(maxlen=600)
@@ -371,6 +375,10 @@ class Simulator(threading.Thread):
         self.glim_pose = None
         self.glim_stamp = None
         self.glim_alignment = None
+        self._last_glim_pose = None
+        self._glim_bad_since = None
+        self._glim_guard_reason = None
+        self._glim_localizer_delta = None
         if not first and hasattr(self, "glim_bridge"):
             self.glim_generation = self.glim_bridge.reset()
         self.scan_clock = 0.0
@@ -495,6 +503,47 @@ class Simulator(threading.Thread):
             if hasattr(self, "glim_bridge"):
                 self.glim_bridge.close()
 
+    def _glim_guard(self) -> bool:
+        """Reject a locally consistent but globally wrong pose.
+
+        GLIM and the 2-D localizer can both look confident while being tens of
+        metres apart after a restart or a scan-match alias.  The controller
+        must stop instead of driving on that pose.  A large jump, an
+        out-of-field pose, or a persistent GLIM/localizer disagreement
+        invalidates GLIM until the next reset/relocalization.
+        """
+        if self.glim_pose is None:
+            return False
+        now = float(self.data.time)
+        x, y = float(self.glim_pose[0]), float(self.glim_pose[1])
+        if not (-7.35 <= x <= 14.35 and -3.15 <= y <= 3.15):
+            self._glim_guard_reason = f"GLIM 越界 ({x:.2f},{y:.2f})"
+            return False
+        jump = None
+        if self._last_glim_pose is not None:
+            jump = float(np.linalg.norm(self.glim_pose[:2] - self._last_glim_pose[:2]))
+            if jump > 0.9:
+                self._glim_guard_reason = f"GLIM 位姿跳变 {jump:.2f} m"
+                return False
+        self._glim_localizer_delta = None
+        if self.localizer.status in ("TRACKING", "DEGRADED") and self.localizer.inliers >= 20:
+            delta = float(np.linalg.norm(self.glim_pose[:2] - self.localizer.pose[:2]))
+            yaw_delta = abs((self.glim_pose[2] - self.localizer.pose[2] + math.pi) % (2 * math.pi) - math.pi)
+            self._glim_localizer_delta = delta
+            if delta > 1.0 or yaw_delta > 0.6:
+                if self._glim_bad_since is None:
+                    self._glim_bad_since = now
+                if now - self._glim_bad_since > 1.0:
+                    self._glim_guard_reason = (
+                        f"GLIM/2D 定位不一致 {delta:.2f} m / {math.degrees(yaw_delta):.0f}°"
+                    )
+                    return False
+            else:
+                self._glim_bad_since = None
+        self._last_glim_pose = self.glim_pose.copy()
+        self._glim_guard_reason = None
+        return True
+
     def _tick(self, dt):
         st = self.state
         # Depth-camera box world model.  This runs before the mission task
@@ -516,8 +565,18 @@ class Simulator(threading.Thread):
             self.glim_pose = None
             self.glim_stamp = None
             self.glim_alignment = None
+            self._last_glim_pose = None
+            self._glim_bad_since = None
+            self._glim_guard_reason = None
+        if st.relocalize_requested:
+            self._last_glim_pose = None
+            self._glim_bad_since = None
+            self._glim_guard_reason = None
         glim_age = math.inf if self.glim_stamp is None else max(0.0, float(self.data.time) - self.glim_stamp)
-        glim_valid = self.glim_pose is not None and glim_age <= 0.75
+        glim_guard_ok = self._glim_guard()
+        glim_valid = (
+            self.glim_pose is not None and glim_age <= 0.75 and glim_guard_ok
+        )
         navigation_pose = self.glim_pose if glim_valid else self.localizer.pose
         if glim_valid:
             # Remove the estimator-to-control latency by dead-reckoning the
@@ -721,6 +780,8 @@ class Simulator(threading.Thread):
                 "glim_error_live": None if self.glim_pose is None else round(float(math.hypot(self.glim_pose[0] - gt[0], self.glim_pose[1] - gt[1])), 4),
                 "glim_yaw_error_live": None if self.glim_pose is None else round(float(abs((self.glim_pose[2] - gt[2] + math.pi) % (2 * math.pi) - math.pi)), 4),
                 "glim_aligned": aligned is not None,
+                "guard": self._glim_guard_reason,
+                "glim_localizer_delta": None if self._glim_localizer_delta is None else round(float(self._glim_localizer_delta), 3),
             },
             "cargo": self.cargo.snapshot(),
             "arms": [
