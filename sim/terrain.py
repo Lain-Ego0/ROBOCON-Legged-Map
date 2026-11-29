@@ -101,16 +101,36 @@ class ElevationMap:
         return t * length, np.nan_to_num(h, nan=0.0), known
 
     def step_report(self, start, end, base_height: float) -> dict:
-        """Worst rise/drop over a segment and whether the surface is unknown."""
+        """Slope-aware traversability over a segment.
+
+        ``rise`` alone cannot tell a ramp from a wall: a 20 deg ramp climbs
+        0.36 m over 1 m and used to be "blocked" exactly like a 0.36 m wall.
+        The discriminator is the local gradient: a ramp changes height by a
+        couple of centimetres per sample, a wall by tens of centimetres in one
+        cell.  Heights are median-filtered first so a single stray point cannot
+        stop the robot.
+        """
         distances, heights, known = self.profile(start, end)
-        if not np.any(known):
-            return {"rise": 0.0, "drop": 0.0, "known": 0.0, "blocked": False}
-        h = heights[known]
-        rise = float(np.max(h) - base_height)
-        drop = float(base_height - np.min(h))
+        if not np.any(known) or len(distances) < 3:
+            return {"rise": 0.0, "drop": 0.0, "gradient": 0.0, "known": 0.0,
+                    "blocked": False}
+        h = heights.copy()
+        for k in range(1, len(h) - 1):
+            if known[k - 1] and known[k] and known[k + 1]:
+                h[k] = float(np.median(h[k - 1:k + 2]))
+        span = float(distances[1] - distances[0]) if len(distances) > 1 else 0.05
+        span = max(span, 1e-6)
+        pair_known = known[1:] & known[:-1]
+        gradient = float(np.max(np.abs(np.diff(h))[pair_known]) / span) if np.any(pair_known) else 0.0
+        hk = h[known]
+        rise = float(np.max(hk) - base_height)
+        drop = float(base_height - np.min(hk))
         coverage = float(known.mean())
-        return {"rise": rise, "drop": drop, "known": coverage,
-                "blocked": bool(rise > 0.22 or drop > 0.35)}
+        # A ~0.25 m step is still climbable by the rough policy; only a
+        # steeper-than-45deg face above that refuses the route.
+        blocked = bool(gradient > 1.0 and rise > 0.35)
+        return {"rise": rise, "drop": drop, "gradient": gradient,
+                "known": coverage, "blocked": blocked}
 
     def slope_at(self, x: float, y: float, r: float = 0.12) -> float:
         h = self.height_at(x, y)

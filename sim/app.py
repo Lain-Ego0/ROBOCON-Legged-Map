@@ -110,8 +110,12 @@ class Simulator(threading.Thread):
         self.tracker: RouteTracker | None = None
         self.policies: dict = {}
         self.lidars3d: dict = {}
-        self.terrain_guard = {"rise": 0.0, "drop": 0.0, "known": 0.0,
+        self.terrain_guard = {"rise": 0.0, "drop": 0.0, "gradient": 0.0, "known": 0.0,
                               "blocked": False, "scale": 1.0}
+        self._obstacle_stuck_since: float | None = None
+        self._obstacle_last_xy: np.ndarray | None = None
+        self._backoff_until = -1.0
+        self._obstacle_stuck_strikes = 0
         self.obstacle_info: dict = {"progress": 0.0, "remain": 0.0, "cross_track": 0.0,
                                     "heading_error": 0.0, "done": False, "lookahead": [0, 0]}
         self.depth_clock = 0.0
@@ -325,8 +329,12 @@ class Simulator(threading.Thread):
             if self.tracker is not None:
                 self.tracker.reset()
             self.elevation.reset()
-            self.terrain_guard = {"rise": 0.0, "drop": 0.0, "known": 0.0,
+            self.terrain_guard = {"rise": 0.0, "drop": 0.0, "gradient": 0.0, "known": 0.0,
                                   "blocked": False, "scale": 1.0}
+            self._obstacle_stuck_since = None
+            self._obstacle_last_xy = None
+            self._backoff_until = -1.0
+            self._obstacle_stuck_strikes = 0
             self.obstacle_info = {"progress": 0.0,
                                   "remain": round(self.route.length, 3) if self.route else 0.0,
                                   "cross_track": 0.0, "heading_error": 0.0,
@@ -380,9 +388,11 @@ class Simulator(threading.Thread):
             scale = 0.75
         if report["rise"] > 0.18:
             scale = 0.5
-        if report["rise"] > 0.30:
+        # Only a real step (steep local gradient) stops the robot; ramps and
+        # the obstacle-course climbs are slowed, not refused.
+        if report["blocked"]:
             scale = 0.0
-        if report["drop"] > 0.30:
+        if report["drop"] > 0.40:
             scale = min(scale, 0.55)
         report["scale"] = scale
         self.terrain_guard = report
@@ -591,7 +601,12 @@ class Simulator(threading.Thread):
             cmd = np.zeros(3, dtype=np.float32)
             self.obstacle_info["done"] = self.tracker.done if self.tracker else False
         elif self.mode == "obstacle":
-            if self.tracker is None:
+            now = float(self.data.time)
+            pos_xy = np.array([self.data.qpos[self.robot.qpos_adr],
+                               self.data.qpos[self.robot.qpos_adr + 1]])
+            if now < self._backoff_until:
+                cmd = np.array([-0.30, 0.0, 0.0], dtype=np.float32)
+            elif self.tracker is None:
                 cmd = np.zeros(3, dtype=np.float32)
             elif self.started:
                 scale = self._terrain_speed(navigation_pose)
@@ -600,6 +615,26 @@ class Simulator(threading.Thread):
                 _, self.obstacle_info = self.tracker.command(navigation_pose, speed_scale=0.0)
                 self.obstacle_info["done"] = self.tracker.done
                 cmd = np.zeros(3, dtype=np.float32)
+            if (self.started and now >= self._backoff_until
+                    and not (self.tracker is not None and self.tracker.done)):
+                if (self._obstacle_last_xy is None
+                        or float(np.linalg.norm(pos_xy - self._obstacle_last_xy)) > 0.05):
+                    self._obstacle_last_xy = pos_xy
+                    self._obstacle_stuck_since = None
+                elif self._obstacle_stuck_since is None:
+                    self._obstacle_stuck_since = now
+                elif now - self._obstacle_stuck_since > 3.0:
+                    self._obstacle_stuck_since = None
+                    self._obstacle_last_xy = None
+                    self._obstacle_stuck_strikes += 1
+                    if self._obstacle_stuck_strikes == 1:
+                        self._backoff_until = now + 0.6
+                        self.mission.log("前进受阻 · 后退重试", "warn")
+                        cmd = np.array([-0.30, 0.0, 0.0], dtype=np.float32)
+                    else:
+                        self.started = False
+                        self.mission.log("前方地形无法通过 · 已停止跟踪，请重新绘制轨迹", "warn")
+                        cmd = np.zeros(3, dtype=np.float32)
         else:
             cmd = self.mission.step(navigation_pose, self.robot, dt) if self.started else np.zeros(3, dtype=np.float32)
         cmd = np.asarray(cmd, dtype=np.float32)
@@ -819,6 +854,7 @@ class Simulator(threading.Thread):
                     "known_ratio": round(float(np.mean(self.elevation.hits > 0)), 3),
                     "rise": round(float(self.terrain_guard.get("rise", 0.0)), 3),
                     "drop": round(float(self.terrain_guard.get("drop", 0.0)), 3),
+                    "gradient": round(float(self.terrain_guard.get("gradient", 0.0)), 2),
                     "blocked": bool(self.terrain_guard.get("blocked", False)),
                     "speed_scale": round(float(self.terrain_guard.get("scale", 1.0)), 2),
                     "grid": np.asarray(self.elevation.downsampled(160, 64), dtype=float).T.tolist(),
