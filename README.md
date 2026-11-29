@@ -93,8 +93,8 @@ cd ROBOCON-Legged-Map
 ./run_sim.sh --port 8731 --no-open
 ```
 
-Open <http://127.0.0.1:8731/>. The mission starts automatically once the storage
-layout is confirmed in the UI (or press **Start**).
+Open <http://127.0.0.1:8731/>. Confirm the storage layout in the dashboard (edit → confirm),
+then press **Start** to launch the autonomous mission.
 
 For the full 3D-localization chain, build CPU GLIM as well — this is the mode the
 autonomous mission actually runs in:
