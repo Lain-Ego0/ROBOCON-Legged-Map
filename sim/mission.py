@@ -9,7 +9,7 @@ import numpy as np
 from .config import (
     ARM_PICK_SIDE_OFFSET, ARM_PICK_STAND_OFFSET, ARM_PLACE_SIDE_OFFSET,
     ARM_PLACE_STAND_OFFSET, ARM_REACH_TOLERANCE, CARRY_LIMIT, CATEGORIES,
-    CATEGORY_ZH, HOME, MISSION_SECONDS, PENALTY_WRONG_ZONE, SCORE_BAR,
+    CATEGORY_ZH, HOME, MISSION_SECONDS, PENALTY_WRONG_ZONE, ROBOT_RADIUS, SCORE_BAR,
     SCORE_HOME_FULL, SCORE_HOME_PARTIAL, SCORE_STACK, SCORE_STORAGE,
     START_LOGISTICS, TREE,
 )
@@ -111,47 +111,106 @@ class PickTask:
         self.follower = PathFollower()
         self.phase_elapsed = 0.0
         self.replans = 0
+        self.stuck_recoveries = 0
         self.side = 1
         self.box_center = None
         self._dbg_t = -10.0
         self._compute_approach()
 
     # --------------------------------------------------------------- approach
-    def _compute_approach(self):
-        p = self.m.cargo.position(self.cargo)
-        # Approach from the field-centre flank: box on the left if it is in the
-        # northern half, on the right if it is in the southern half.
-        self.side = 1 if p[1] > 0.0 else -1
-        goal_x = p[0] - ARM_PICK_STAND_OFFSET
-        goal_y = p[1] - self.side * ARM_PICK_SIDE_OFFSET
-        goal_x = float(np.clip(goal_x, 8.30, 13.72))
-        goal_y = float(np.clip(goal_y, -1.86, 1.86))
-        self.t.approach = (goal_x, goal_y)
-        obstacles = [
-            (self.m.cargo.position(o)[0], self.m.cargo.position(o)[1], 0.15)
+    def _obstacles(self):
+        # Keep the robot's full footprint clear of every other box.  The target
+        # box itself is the goal; all other boxes are hard obstacles.
+        cargo_radius = 0.10 + ROBOT_RADIUS
+        return [
+            (self.m.cargo.position(o)[0], self.m.cargo.position(o)[1], cargo_radius)
             for o in self.m.cargo.cargo
             if o.side == 0 and o.index != self.cargo.index
         ]
-        plan = self.m.grid.plan(self.m.pose[:2], self.t.approach, obstacles)
+
+    def _candidate_approaches(self):
+        """Both arm flanks for the same box, ordered by the natural side.
+
+        A layout can put another box, a wall or a scored stack on one flank.
+        The old code always used the y-sign flank and failed the whole mission
+        when that approach was blocked.  Planning both flanks lets the robot
+        pick from the other side with the opposite arm without changing the
+        box or the home layout.
+        """
+        p = self.m.cargo.position(self.cargo)
+        primary = 1 if p[1] > 0.0 else -1
+        self.primary_side = primary
+        # If one arm is already carrying a box, only the free arm may pick the
+        # next one.  When both arms are free, keep the natural primary flank
+        # (not always the left arm): forcing the left arm for a box near the
+        # south edge puts the base against the boundary and the reach fails.
+        occupied = {c.side for c in self.m.cargo.carried}
+        if occupied:
+            free = 1 if 1 not in occupied else -1
+            sides = (free,)
+        else:
+            sides = (primary, -primary)
+        out = []
+        # Front-flank approaches are preferred.  The side approach places the
+        # robot beside the box (same x, 0.46 m to the flank) and is a fallback
+        # for a box whose front is blocked by another box or a wall.
+        for kind, xoff, yoff, penalty in (
+            ("front", -ARM_PICK_STAND_OFFSET, ARM_PICK_SIDE_OFFSET, 0.0),
+            ("side", 0.0, 0.46, 0.35),
+        ):
+            for side in sides:
+                gx = float(np.clip(p[0] + xoff, 8.30, 13.72))
+                gy = float(np.clip(p[1] - side * yoff, -1.86, 1.86))
+                if any(abs(gx - g[0]) < 1e-6 and abs(gy - g[1]) < 1e-6 for _, g, _ in out):
+                    continue
+                out.append((side, (gx, gy), penalty))
+        return out
+
+    def _plan_best(self, start, extra_clearance=0):
+        best = None
+        obstacles = self._obstacles()
+        for side, goal, penalty in self._candidate_approaches():
+            plan = self.m.grid.plan(
+                start, goal, obstacles,
+                clear_start=True,
+                extra_clearance=extra_clearance,
+            )
+            if not plan.ok:
+                continue
+            # Before driving to this box, make sure the resulting carried box
+            # can actually leave the pick area and reach its home zone.  In a
+            # clustered layout the pick approach can be a pocket: the robot
+            # picks the box, then the delivery plan fails and it has no way out.
+            zx, zy = HOME[self.cargo.category]
+            home_goal = (zx - ARM_PLACE_STAND_OFFSET, zy - side * ARM_PLACE_SIDE_OFFSET)
+            route = self.m.grid.plan(
+                goal, home_goal, obstacles,
+                clear_start=True, clear_goal=True,
+            )
+            if not route.ok:
+                continue
+            score = (plan.length + route.length * 0.15 + penalty
+                     + (0.0 if side == self.primary_side else 0.20))
+            if best is None or score < best[0]:
+                best = (score, side, goal, plan)
+        if best is None:
+            return None
+        _, side, goal, plan = best
+        self.side = side
+        self.t.approach = goal
         self.t.points = plan.points
         self.follower.set(plan)
-        if not plan.ok:
+        return best
+
+    def _compute_approach(self):
+        self.replans = 0
+        if self._plan_best(self.m.pose[:2]) is None:
             self.t.state = "failed"
             self.t.note = "取箱点无可行路径"
 
     def _replan(self):
         self.replans += 1
-        obstacles = [
-            (self.m.cargo.position(o)[0], self.m.cargo.position(o)[1], 0.15)
-            for o in self.m.cargo.cargo
-            if o.side == 0 and o.index != self.cargo.index
-        ]
-        plan = self.m.grid.plan(
-            self.m.pose[:2], self.t.approach, obstacles,
-            clear_start=True, extra_clearance=self.replans)
-        self.t.points = plan.points
-        self.follower.set(plan)
-        if not plan.ok:
+        if self._plan_best(self.m.pose[:2], extra_clearance=self.replans) is None:
             self.t.state = "failed"
             self.t.note = "取箱点无可行绕行路径"
 
@@ -206,7 +265,7 @@ class PickTask:
                 float(np.clip(1.15 * ey, -0.20, 0.20)),
                 float(np.clip(-1.6 * yaw, -0.35, 0.35)),
             ], dtype=np.float32)
-            if math.hypot(dx, dy) < 0.07 or self.phase_elapsed > 2.2:
+            if math.hypot(dx, dy) < 0.05 or self.phase_elapsed > 2.4:
                 self.t.state = "align"
                 self.t.note = "对准取货方向"
                 self.phase_elapsed = 0.0
@@ -215,10 +274,23 @@ class PickTask:
                     "info")
             return cmd
         if self.t.state == "align":
-            err = _wrap(0.0 - self.m.pose[2])
+            dx = self.t.approach[0] - self.m.pose[0]
+            dy = self.t.approach[1] - self.m.pose[1]
+            yaw = self.m.pose[2]
+            ex = math.cos(yaw) * dx + math.sin(yaw) * dy
+            ey = -math.sin(yaw) * dx + math.cos(yaw) * dy
+            err = _wrap(0.0 - yaw)
             self.phase_elapsed += dt
-            cmd = np.array([0.0, 0.0, float(np.clip(3.0 * err, -1.0, 1.0))], dtype=np.float32)
-            if abs(err) < 0.10 or self.phase_elapsed > 1.8:
+            # Keep closing the last few centimetres while aligning.  The
+            # compact arm has a smaller reach margin, so a 7 cm stand-off
+            # error can put the box outside its workspace and produce a
+            # straight, fully-stretched "wrong" IK pose.
+            cmd = np.array([
+                float(np.clip(0.9 * ex, -0.15, 0.15)),
+                float(np.clip(0.9 * ey, -0.15, 0.15)),
+                float(np.clip(3.0 * err, -1.0, 1.0)),
+            ], dtype=np.float32)
+            if (abs(err) < 0.10 and math.hypot(dx, dy) < 0.030) or self.phase_elapsed > 2.4:
                 self.t.state = "reach"
                 self.phase_elapsed = 0.0
                 self.box_center = self.m.cargo.position(self.cargo)
@@ -228,6 +300,10 @@ class PickTask:
             return cmd
         if self.t.state == "reach":
             self.phase_elapsed += dt
+            if not self.m.cargo.side_available(self.side):
+                self.t.state = "failed"
+                self.t.note = "目标机械臂已被占用"
+                return np.zeros(3, dtype=np.float32)
             self.box_center = self.m.cargo.position(self.cargo)
             self.m.arms.pick(self.side, self.box_center)
             if self.m.arms.is_reached(self.side, ARM_REACH_TOLERANCE):
@@ -252,6 +328,19 @@ class PickTask:
             return np.zeros(3, dtype=np.float32)
         return np.zeros(3, dtype=np.float32)
 
+    def on_stuck(self, mission) -> None:
+        """Back off once and replan; fail the target on the second block."""
+        self.stuck_recoveries += 1
+        if self.t.state in ("approach", "final", "align") and self.stuck_recoveries < 2:
+            self._replan()
+            if self.t.state != "failed":
+                self.t.state = "approach"
+                self.t.note = "底盘卡死后重新规划"
+                self.phase_elapsed = 0.0
+                return
+        self.t.state = "failed"
+        self.t.note = "底盘反复卡死"
+
     @property
     def done(self):
         return self.t.state in ("done", "failed")
@@ -267,6 +356,7 @@ class DeliverTask:
         self.follower = PathFollower()
         self.phase_elapsed = 0.0
         self.replans = 0
+        self.stuck_recoveries = 0
         self.side = 0
         self.placed = 0
         self.target_level = 0
@@ -293,11 +383,19 @@ class DeliverTask:
         zx, zy = self.zone
         goal = (zx - ARM_PLACE_STAND_OFFSET, zy - side * ARM_PLACE_SIDE_OFFSET)
         self.t.approach = (float(goal[0]), float(goal[1]))
-        obstacles = [
-            (self.m.cargo.position(o)[0], self.m.cargo.position(o)[1], 0.16)
-            for o in self.m.cargo.cargo if o.side == 0
-        ]
-        plan = self.m.grid.plan(self.m.pose[:2], self.t.approach, obstacles, clear_goal=True)
+        obstacles = []
+        for o in self.m.cargo.cargo:
+            if o.side != 0:
+                continue
+            p = self.m.cargo.position(o)
+            # The box already in the target zone is the stack base; keep it
+            # passable enough to reach the placement point, but protect every
+            # other box with the robot's full footprint.
+            radius = 0.16 if math.hypot(p[0] - self.zone[0], p[1] - self.zone[1]) < 0.55 else 0.10 + ROBOT_RADIUS
+            obstacles.append((p[0], p[1], radius))
+        plan = self.m.grid.plan(
+            self.m.pose[:2], self.t.approach, obstacles,
+            clear_start=True, clear_goal=True)
         self.t.points = plan.points
         self.follower.set(plan)
         self.target_level = max(self.placed, self.m.cargo.zone_level(self.category))
@@ -307,10 +405,13 @@ class DeliverTask:
 
     def _replan(self):
         self.replans += 1
-        obstacles = [
-            (self.m.cargo.position(o)[0], self.m.cargo.position(o)[1], 0.16)
-            for o in self.m.cargo.cargo if o.side == 0
-        ]
+        obstacles = []
+        for o in self.m.cargo.cargo:
+            if o.side != 0:
+                continue
+            p = self.m.cargo.position(o)
+            radius = 0.16 if math.hypot(p[0] - self.zone[0], p[1] - self.zone[1]) < 0.55 else 0.10 + ROBOT_RADIUS
+            obstacles.append((p[0], p[1], radius))
         plan = self.m.grid.plan(
             self.m.pose[:2], self.t.approach, obstacles,
             clear_start=True, clear_goal=True, extra_clearance=self.replans)
@@ -378,16 +479,25 @@ class DeliverTask:
                 float(np.clip(1.15 * ey, -0.20, 0.20)),
                 float(np.clip(-1.6 * yaw, -0.35, 0.35)),
             ], dtype=np.float32)
-            if math.hypot(dx, dy) < 0.07 or self.phase_elapsed > 2.2:
+            if math.hypot(dx, dy) < 0.05 or self.phase_elapsed > 2.4:
                 self.t.state = "align"
                 self.phase_elapsed = 0.0
                 self.t.note = "对准归位区"
             return cmd
         if self.t.state == "align":
-            err = _wrap(0.0 - self.m.pose[2])
+            dx = self.t.approach[0] - self.m.pose[0]
+            dy = self.t.approach[1] - self.m.pose[1]
+            yaw = self.m.pose[2]
+            ex = math.cos(yaw) * dx + math.sin(yaw) * dy
+            ey = -math.sin(yaw) * dx + math.cos(yaw) * dy
+            err = _wrap(0.0 - yaw)
             self.phase_elapsed += dt
-            cmd = np.array([0.0, 0.0, float(np.clip(3.0 * err, -1.0, 1.0))], dtype=np.float32)
-            if abs(err) < 0.10 or self.phase_elapsed > 1.8:
+            cmd = np.array([
+                float(np.clip(0.9 * ex, -0.15, 0.15)),
+                float(np.clip(0.9 * ey, -0.15, 0.15)),
+                float(np.clip(3.0 * err, -1.0, 1.0)),
+            ], dtype=np.float32)
+            if (abs(err) < 0.10 and math.hypot(dx, dy) < 0.030) or self.phase_elapsed > 2.4:
                 self.t.state = "lower"
                 self.phase_elapsed = 0.0
                 self.target_level = max(self.placed, self.m.cargo.zone_level(self.category))
@@ -403,7 +513,7 @@ class DeliverTask:
             self.phase_elapsed += dt
             z = 0.101 + 0.20 * self.target_level
             self.m.arms.place(self.side, np.array([self.target_xy[0], self.target_xy[1], z]))
-            if self.m.arms.is_reached(self.side, 0.04) or self.phase_elapsed > 3.4:
+            if self.m.arms.is_reached(self.side, 0.008) or self.phase_elapsed > 4.0:
                 cargo = self.m.cargo.release(self.category, self.side)
                 if cargo is not None:
                     self.placed += 1
@@ -417,7 +527,12 @@ class DeliverTask:
             return np.zeros(3, dtype=np.float32)
         if self.t.state == "raise":
             self.phase_elapsed += dt
-            if self.phase_elapsed > 0.25:
+            # Keep the base still until the suction has finished its vertical
+            # retract.  The retract target is a world point; driving away while
+            # it is still active makes the arm chase a point behind the robot
+            # and produces a fully-stretched / yaw-limit "wrong" solution.
+            arm_mode = self.m.arms.arms[self.side].mode if self.side else "stow"
+            if (arm_mode == "stow" and self.phase_elapsed > 0.45) or self.phase_elapsed > 1.5:
                 nxt = self._next_side()
                 if nxt == 0:
                     self.t.state = "retreat"
@@ -437,6 +552,18 @@ class DeliverTask:
             return np.array([-0.30, 0.0, 0.0], dtype=np.float32)
         return np.zeros(3, dtype=np.float32)
 
+    def on_stuck(self, mission) -> None:
+        self.stuck_recoveries += 1
+        if self.t.state in ("approach", "final", "align") and self.stuck_recoveries < 2:
+            self._replan()
+            if self.t.state != "failed":
+                self.t.state = "approach"
+                self.t.note = "底盘卡死后重新规划"
+                self.phase_elapsed = 0.0
+                return
+        self.t.state = "failed"
+        self.t.note = "底盘反复卡死"
+
     @property
     def done(self):
         return self.t.state in ("done", "failed")
@@ -450,7 +577,8 @@ class ReturnTask:
         self.m = mission
         self.t = TaskState("return", timeout=25.0)
         self.follower = PathFollower()
-        plan = mission.grid.plan(mission.pose[:2], mission.start_xy)
+        self.stuck_recoveries = 0
+        plan = mission.grid.plan(mission.pose[:2], mission.start_xy, clear_start=True)
         self.follower.set(plan)
         self.t.state = "approach"
         self.t.note = "返回启动区"
@@ -463,6 +591,17 @@ class ReturnTask:
             self.m.finished = True
             return np.zeros(3, dtype=np.float32)
         return cmd
+
+    def on_stuck(self, mission) -> None:
+        self.stuck_recoveries += 1
+        if self.stuck_recoveries < 2:
+            plan = mission.grid.plan(mission.pose[:2], mission.start_xy, clear_start=True)
+            if plan.ok:
+                self.follower.set(plan)
+                self.t.state = "approach"
+                return
+        self.t.state = "done"
+        mission.finished = True
 
     @property
     def done(self):
@@ -487,8 +626,12 @@ class MissionController:
         self.action = "idle"
         self.node_states: dict[str, str] = {}
         self.logs: list[dict] = []
-        self.pick_failures: dict[int, float] = {}
+        self.unreachable: set[int] = set()
         self.delivery_failures = 0
+        self.stuck_events = 0
+        self._stuck_pose: np.ndarray | None = None
+        self._stuck_elapsed = 0.0
+        self._backoff_remaining = 0.0
         self.last_decision_time = -1.0
         self.bar_crossed = False
         self.bar_latch = False
@@ -517,8 +660,12 @@ class MissionController:
         self.reason = "等待启动"
         self.action = "idle"
         self.logs = []
-        self.pick_failures = {}
+        self.unreachable = set()
         self.delivery_failures = 0
+        self.stuck_events = 0
+        self._stuck_pose = None
+        self._stuck_elapsed = 0.0
+        self._backoff_remaining = 0.0
         self.bar_crossed = False
         self.bar_latch = False
         self.carried_prev = 0
@@ -547,8 +694,9 @@ class MissionController:
     def _choose_category(self):
         best = None
         for cat in CATEGORIES:
-            remaining = [c for c in self.cargo.cargo if c.side == 0 and c.category == cat and not c.deposited_zone
-                         and self.mission_time - self.pick_failures.get(c.index, -999.0) > 18.0]
+            remaining = [c for c in self.cargo.cargo
+                         if c.side == 0 and c.category == cat and not c.deposited_zone
+                         and c.index not in self.unreachable]
             if not remaining or self._zone_capacity(cat) >= 2:
                 continue
             nearest = min(remaining, key=lambda c: self._dist_to(c))
@@ -560,6 +708,27 @@ class MissionController:
     def _dist_to(self, c):
         p = self.cargo.position(c)
         return math.hypot(p[0] - self.pose[0], p[1] - self.pose[1])
+
+    def _pair_candidates(self, category: str):
+        """Same-category boxes that are far enough from the carried box.
+
+        If two boxes of one class end up touching (a pushed box, or a tight
+        layout), the robot cannot pick the second while carrying the first:
+        the carried box blocks the free arm and the cup.  Do not enter that
+        loop; deliver the first box instead.
+        """
+        carried_positions = [self.cargo.position(c) for c in self.cargo.carried]
+        out = []
+        for c in self.cargo.cargo:
+            if c.side != 0 or c.category != category or c.deposited_zone:
+                continue
+            if c.index in self.unreachable:
+                continue
+            p = self.cargo.position(c)
+            if any(math.hypot(p[0] - q[0], p[1] - q[1]) < 0.55 for q in carried_positions):
+                continue
+            out.append(c)
+        return out
 
     def _decide(self, dt: float) -> str:
         self.node_states = {}
@@ -587,8 +756,7 @@ class MissionController:
             return "deliver"
         if len(carried) == 1:
             cat = carried[0].category
-            remaining = [c for c in self.cargo.cargo if c.side == 0 and c.category == cat and not c.deposited_zone
-                         and self.mission_time - self.pick_failures.get(c.index, -999.0) > 18.0]
+            remaining = self._pair_candidates(cat)
             can_pair = bool(remaining) and self._zone_capacity(cat) < 2
             if can_pair:
                 self.node_states = {"full": "active", "pair": "active", "pick_same": "active"}
@@ -602,7 +770,7 @@ class MissionController:
             self.action = "deliver_one"
             return "deliver_one"
         available = [c for c in self.cargo.category_remaining()
-                     if self.mission_time - self.pick_failures.get(c.index, -999.0) > 18.0]
+                     if c.index not in self.unreachable]
         if available:
             self.node_states = {"empty": "active", "pick_new": "active"}
             self.decision_path = ["root", "empty", "pick_new"]
@@ -636,7 +804,7 @@ class MissionController:
                 if getattr(self.task.t, "state", "") == "failed":
                     self.log(f"任务失败: {self.task.t.note}", "warn")
                     if isinstance(self.task, PickTask):
-                        self.pick_failures[self.task.t.target] = self.mission_time
+                        self.unreachable.add(self.task.t.target)
                     elif isinstance(self.task, DeliverTask):
                         self.delivery_failures += 1
                         if self.delivery_failures >= 2:
@@ -656,21 +824,27 @@ class MissionController:
             elif action in ("pick_new", "pick_same"):
                 if action == "pick_same" and self.cargo.carried:
                     cat = self.cargo.carried[0].category
-                    candidates = [c for c in self.cargo.cargo if c.side == 0 and c.category == cat and not c.deposited_zone
-                                  and self.mission_time - self.pick_failures.get(c.index, -999.0) > 18.0]
+                    candidates = self._pair_candidates(cat)
                     target = min(candidates, key=self._dist_to) if candidates else None
                 else:
                     chosen = self._choose_category()
                     target = chosen[2] if chosen else None
                 if target is None:
+                    if self.cargo.carried:
+                        # The pairing candidate disappeared after the decision
+                        # (for example it was pushed next to the carried box):
+                        # deliver what is already held instead of ending.
+                        cat = self.cargo.carried[0].category
+                        self.task = DeliverTask(self, cat)
+                        self.log(f"配对目标失效 · 先投放 {CATEGORY_ZH[cat]}", "warn")
+                        cmd = self.task.tick(dt)
+                        return self._stuck_guard(cmd, dt)
                     self.finished = True
                     self.log("没有可达物资 · 任务结束", "end")
                     return np.zeros(3, dtype=np.float32)
-                # Avoid repeatedly failing on the same box.
-                if self.mission_time - self.pick_failures.get(target.index, -999) < 8.0:
-                    others = [c for c in self.cargo.category_remaining() if c.index != target.index]
-                    if others:
-                        target = min(others, key=self._dist_to)
+                # A failed target is permanently blacklisted for this run.
+                # Retrying it after a timeout is how the old controller could
+                # spend the remaining match time cycling through blocked boxes.
                 self.task = PickTask(self, target.index)
                 self.log(f"决策 → 取箱 #{target.index} {CATEGORY_ZH[target.category]}", "decision")
             elif action == "return":
@@ -686,11 +860,60 @@ class MissionController:
             else:
                 return np.zeros(3, dtype=np.float32)
         cmd = self.task.tick(dt) if self.task is not None else np.zeros(3, dtype=np.float32)
+        cmd = self._stuck_guard(cmd, dt)
         if self.cargo.carried_count != self.carried_prev:
             if self.cargo.carried_count > self.carried_prev:
                 self.log(f"双吸盘载运 ({self.cargo.carried_count}/2)", "pickup")
             self.carried_prev = self.cargo.carried_count
         return cmd
+
+    # --------------------------------------------------------------- stuck guard
+    def _stuck_guard(self, cmd: np.ndarray, dt: float) -> np.ndarray:
+        """Detect a physically blocked base and back off before replanning.
+
+        The path follower only detects being stuck while still far from the
+        goal.  Near a stack or with an arbitrary box layout, the robot can sit
+        in ``final/align`` pushing a box forever.  This guard watches the actual
+        base motion whenever a non-zero locomotion command is issued and asks
+        the task for one recovery attempt (back off + replan), then fails the
+        task instead of exhausting the match clock.
+        """
+        cmd = np.asarray(cmd, dtype=np.float32)
+        if self._backoff_remaining > 0.0:
+            self._backoff_remaining -= dt
+            return np.array([-0.30, 0.0, 0.0], dtype=np.float32)
+        if self.task is None or self.task.done:
+            self._stuck_pose = None
+            self._stuck_elapsed = 0.0
+            return cmd
+        effort = abs(float(cmd[0])) + abs(float(cmd[1])) + 0.25 * abs(float(cmd[2]))
+        if effort < 0.06:
+            self._stuck_pose = None
+            self._stuck_elapsed = 0.0
+            return cmd
+        if self._stuck_pose is None:
+            self._stuck_pose = self.pose.copy()
+            self._stuck_elapsed = 0.0
+            return cmd
+        self._stuck_elapsed += dt
+        if self._stuck_elapsed < 1.4:
+            return cmd
+        moved = float(np.linalg.norm(self.pose[:2] - self._stuck_pose[:2]))
+        turned = abs(_wrap(float(self.pose[2] - self._stuck_pose[2])))
+        self._stuck_pose = self.pose.copy()
+        self._stuck_elapsed = 0.0
+        if moved > 0.025 or turned > 0.06:
+            return cmd
+        self.stuck_events += 1
+        self._backoff_remaining = 0.70
+        self._stuck_pose = None
+        self.log(f"底盘卡死检测 · 后退重试 ({self.stuck_events})", "warn")
+        if hasattr(self.task, "on_stuck"):
+            self.task.on_stuck(self)
+        else:
+            self.task.t.state = "failed"
+            self.task.t.note = "底盘卡死"
+        return np.array([-0.30, 0.0, 0.0], dtype=np.float32)
 
     # --------------------------------------------------------------- telemetry
     def telemetry(self):
@@ -719,4 +942,6 @@ class MissionController:
             "bar_crossed": self.bar_crossed,
             "carried": self.cargo.carried_count,
             "carry_limit": CARRY_LIMIT,
+            "unreachable": sorted(self.unreachable),
+            "stuck_events": self.stuck_events,
         }

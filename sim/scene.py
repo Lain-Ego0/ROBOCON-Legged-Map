@@ -4,7 +4,9 @@ from __future__ import annotations
 import pathlib
 import re
 
-from .config import ARM_CUP_OFFSET, ARM_LINK_FORE, ARM_LINK_UPPER, CARGO_MASS
+from .config import (
+    ARM_CUP_OFFSET, ARM_LINK_FORE, ARM_LINK_UPPER, ARM_SHOULDER, CARGO_MASS,
+)
 
 HERE = pathlib.Path(__file__).resolve().parent
 ASSETS = HERE / "assets"
@@ -76,45 +78,47 @@ def _arms_fragment() -> str:
     parts: list[str] = []
     for side, tag in ((1, "L"), (-1, "R")):
         parts.append(f"""
-    <body name="arm_{tag}_mount" pos="0.05 {side*0.12:.4f} 0.08">
+    <body name="arm_{tag}_mount" pos="{ARM_SHOULDER[0]:.4f} {side*ARM_SHOULDER[1]:.4f} {ARM_SHOULDER[2]:.4f}">
       <joint name="arm_{tag}_yaw" type="hinge" axis="0 0 1" limited="true" range="-2.8 2.8"
-             armature="0.012" damping="0.06" frictionloss="0.01"/>
-      <inertial pos="0 0 0" mass="0.030" diaginertia="0.00002 0.00002 0.00002"/>
-      <geom name="arm_{tag}_mount_geom" type="cylinder" size="0.028 0.015"
+             armature="0.008" damping="0.05" frictionloss="0.008"/>
+      <inertial pos="0 0 0" mass="0.020" diaginertia="0.00001 0.00001 0.00001"/>
+      <geom name="arm_{tag}_mount_geom" type="cylinder" size="0.024 0.012"
             rgba="0.15 0.17 0.21 1" contype="8" conaffinity="5"/>
       <body name="arm_{tag}_upper" pos="0 0 0">
         <joint name="arm_{tag}_shoulder" type="hinge" axis="0 1 0" limited="true" range="-1.8 1.8"
-               armature="0.012" damping="0.05" frictionloss="0.01"/>
-        <inertial pos="{ARM_LINK_UPPER*0.5:.4f} 0 0" mass="0.100" diaginertia="0.00008 0.0009 0.0009"/>
+               armature="0.010" damping="0.04" frictionloss="0.008"/>
+        <inertial pos="{ARM_LINK_UPPER*0.5:.4f} 0 0" mass="0.060" diaginertia="0.00003 0.0005 0.0005"/>
         <geom name="arm_{tag}_upper_geom" type="capsule"
-              fromto="0 0 0 {ARM_LINK_UPPER:.4f} 0 0" size="0.018"
+              fromto="0 0 0 {ARM_LINK_UPPER:.4f} 0 0" size="0.015"
               rgba="0.70 0.74 0.80 1" contype="8" conaffinity="5"/>
-        <geom name="arm_{tag}_shoulder_geom" type="sphere" size="0.032"
+        <geom name="arm_{tag}_shoulder_geom" type="sphere" size="0.026"
               rgba="0.12 0.14 0.17 1" contype="8" conaffinity="5"/>
         <body name="arm_{tag}_fore" pos="{ARM_LINK_UPPER:.4f} 0 0">
           <joint name="arm_{tag}_elbow" type="hinge" axis="0 1 0" limited="true" range="-2.5 2.5"
-                 armature="0.010" damping="0.04" frictionloss="0.01"/>
-          <inertial pos="{ARM_LINK_FORE*0.5:.4f} 0 0" mass="0.060" diaginertia="0.00004 0.00045 0.00045"/>
+                 armature="0.008" damping="0.03" frictionloss="0.008"/>
+          <inertial pos="{ARM_LINK_FORE*0.5:.4f} 0 0" mass="0.040" diaginertia="0.00002 0.0003 0.0003"/>
           <geom name="arm_{tag}_fore_geom" type="capsule"
-                fromto="0 0 0 {ARM_LINK_FORE:.4f} 0 0" size="0.014"
+                fromto="0 0 0 {ARM_LINK_FORE:.4f} 0 0" size="0.012"
                 rgba="0.76 0.80 0.86 1" contype="8" conaffinity="5"/>
-          <geom name="arm_{tag}_elbow_geom" type="sphere" size="0.030"
+          <geom name="arm_{tag}_elbow_geom" type="sphere" size="0.024"
                 rgba="0.12 0.14 0.17 1" contype="8" conaffinity="5"/>
           <body name="arm_{tag}_wrist" pos="{ARM_LINK_FORE:.4f} 0 0">
             <joint name="arm_{tag}_wrist_joint" type="hinge" axis="0 1 0" limited="true"
-                   range="-2.5 2.5" armature="0.008" damping="0.03" frictionloss="0.005"/>
-            <inertial pos="0 0 -0.02" mass="0.040" diaginertia="0.00002 0.00002 0.00002"/>
-            <geom name="arm_{tag}_wrist_geom" type="sphere" size="0.028"
+                   range="-2.5 2.5" armature="0.006" damping="0.025" frictionloss="0.004"/>
+            <inertial pos="0 0 -0.012" mass="0.025" diaginertia="0.00001 0.00001 0.00001"/>
+            <geom name="arm_{tag}_wrist_geom" type="sphere" size="0.024"
                   rgba="0.12 0.14 0.17 1" contype="8" conaffinity="5"/>
-            <!-- Vacuum tool: the stem keeps the forearm above the box top. -->
-            <geom name="arm_{tag}_cup_base_geom" type="cylinder" size="0.032 0.010"
-                  pos="0 0 -0.016" rgba="0.10 0.11 0.13 1" contype="8" conaffinity="5"/>
-            <geom name="arm_{tag}_cup_rim_geom" type="cylinder" size="0.042 0.007"
-                  pos="0 0 -0.038" rgba="0.035 0.040 0.045 1" contype="8" conaffinity="5"/>
-            <geom name="arm_{tag}_cup_stem_geom" type="cylinder" size="0.012 0.058"
-                  pos="0 0 -0.104" rgba="0.20 0.22 0.25 1" contype="8" conaffinity="5"/>
-            <geom name="arm_{tag}_cup_bellows_geom" type="cylinder" size="0.020 0.018"
-                  pos="0 0 -0.164" rgba="0.12 0.13 0.15 1" contype="8" conaffinity="5"/>
+            <!-- Compact vacuum tool: 0.10 m from wrist origin to the cup face.
+                 Cup geoms use collision bit 32; a grasped box excludes only
+                 this suction interface, not the rest of the robot/arm. -->
+            <geom name="arm_{tag}_cup_base_geom" type="cylinder" size="0.028 0.008"
+                  pos="0 0 -0.010" rgba="0.10 0.11 0.13 1" contype="32" conaffinity="5"/>
+            <geom name="arm_{tag}_cup_rim_geom" type="cylinder" size="0.036 0.005"
+                  pos="0 0 -0.026" rgba="0.035 0.040 0.045 1" contype="32" conaffinity="5"/>
+            <geom name="arm_{tag}_cup_stem_geom" type="cylinder" size="0.010 0.022"
+                  pos="0 0 -0.052" rgba="0.20 0.22 0.25 1" contype="32" conaffinity="5"/>
+            <geom name="arm_{tag}_cup_bellows_geom" type="cylinder" size="0.016 0.014"
+                  pos="0 0 -0.086" rgba="0.12 0.13 0.15 1" contype="32" conaffinity="5"/>
             <site name="arm_{tag}_cup_site" pos="0 0 -{ARM_CUP_OFFSET:.4f}" size="0.008"
                   rgba="0 0 0 0"/>
           </body>
@@ -128,20 +132,20 @@ def _arm_actuators_fragment() -> str:
     rows: list[str] = []
     for tag in ("L", "R"):
         rows.append(
-            f'    <position name="arm_{tag}_yaw" joint="arm_{tag}_yaw" kp="45" kv="4" '
-            f'ctrlrange="-2.8 2.8" forcerange="-18 18"/>'
+            f'    <position name="arm_{tag}_yaw" joint="arm_{tag}_yaw" kp="35" kv="3.5" '
+            f'ctrlrange="-2.8 2.8" forcerange="-12 12"/>'
         )
         rows.append(
-            f'    <position name="arm_{tag}_shoulder" joint="arm_{tag}_shoulder" kp="90" kv="7" '
-            f'ctrlrange="-1.8 1.8" forcerange="-25 25"/>'
+            f'    <position name="arm_{tag}_shoulder" joint="arm_{tag}_shoulder" kp="70" kv="6" '
+            f'ctrlrange="-1.8 1.8" forcerange="-18 18"/>'
         )
         rows.append(
-            f'    <position name="arm_{tag}_elbow" joint="arm_{tag}_elbow" kp="70" kv="6" '
-            f'ctrlrange="-2.5 2.5" forcerange="-20 20"/>'
+            f'    <position name="arm_{tag}_elbow" joint="arm_{tag}_elbow" kp="55" kv="5" '
+            f'ctrlrange="-2.5 2.5" forcerange="-14 14"/>'
         )
         rows.append(
-            f'    <position name="arm_{tag}_wrist" joint="arm_{tag}_wrist_joint" kp="30" kv="3" '
-            f'ctrlrange="-2.5 2.5" forcerange="-10 10"/>'
+            f'    <position name="arm_{tag}_wrist" joint="arm_{tag}_wrist_joint" kp="24" kv="2.5" '
+            f'ctrlrange="-2.5 2.5" forcerange="-8 8"/>'
         )
     return "\n".join(rows)
 

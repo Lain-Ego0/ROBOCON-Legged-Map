@@ -68,3 +68,19 @@ The replay advances simulation faster than real time. Use it to check the
 sensor format and estimator output, not as a real-time throughput benchmark.
 The full environment setup, run procedure, telemetry checks, and most recent
 end-to-end result are documented in [the reproduction guide](../sim/docs/reproduction.md).
+
+
+## Environment cleanup
+
+The project uses one Conda prefix, `build/robocon-env`, and one CPU GLIM chain
+under `build/`.  Legacy CUDA, `-stable`, `-no-cuda` and root `.venv` trees can
+be inspected and removed with:
+
+```bash
+./scripts/cleanup_envs.sh
+./scripts/cleanup_envs.sh --apply
+```
+
+`./scripts/with_project_env.sh` removes an inherited `VIRTUAL_ENV` from
+`PATH`, puts the project prefix first and verifies `sys.prefix`, so a stale
+activated environment is never mixed with the project prefix.

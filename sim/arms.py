@@ -21,12 +21,24 @@ from .config import (
     ARM_LINK_FORE,
     ARM_LINK_UPPER,
     ARM_READY_JOINTS,
+    ARM_READY_YAW,
     ARM_RETRACT_LIFT,
     ARM_SHOULDER,
 )
 
 WORLD_UP = np.array([0.0, 0.0, 1.0])
 _EPS = 1e-9
+
+
+def nearest_angle(angle: float, reference: float) -> float:
+    """Return ``angle`` unwrapped to the turn closest to ``reference``.
+
+    IK yaw comes from ``atan2`` and wrist pitch is derived from the joint sum;
+    both wrap at +/-pi.  Without unwrapping, a target that crosses the rear
+    half-plane makes the yaw joint sweep almost a full turn instead of taking
+    the short way round.
+    """
+    return reference + (angle - reference + math.pi) % (2.0 * math.pi) - math.pi
 
 
 # --------------------------------------------------------------------- quats
@@ -97,6 +109,7 @@ class ArmState:
     target_cup: np.ndarray | None = None
     path: list = field(default_factory=list)
     path_index: int = 0
+    retract_elapsed: float = 0.0
     cmd_joints: np.ndarray = field(default_factory=lambda: np.zeros(4))
     target_joints: np.ndarray = field(default_factory=lambda: np.zeros(4))
 
@@ -174,7 +187,14 @@ class ArmController:
         # Approach the top face from directly above.  This keeps the forearm
         # outside the box instead of sweeping through its side.
         if arm.mode == mode and arm.target_cup is not None and np.linalg.norm(arm.target_cup - final_cup) < 0.02:
+            # The box can creep while the arm is descending.  Keep the active
+            # path on the measured box centre instead of the pose captured at
+            # the start of the reach, otherwise the cup lands beside the top.
             arm.target_cup = final_cup.copy()
+            if arm.path:
+                arm.path[-1] = final_cup.copy()
+                if len(arm.path) > 1:
+                    arm.path[0] = final_cup + np.array([0.0, 0.0, ARM_HOVER_HEIGHT])
             return
         arm.mode = mode
         arm.target_cup = final_cup.copy()
@@ -189,6 +209,7 @@ class ArmController:
         arm.target_cup = lift
         arm.path = [lift]
         arm.path_index = 0
+        arm.retract_elapsed = 0.0
 
     def carry(self, side: int) -> None:
         arm = self.arms[side]
@@ -200,6 +221,8 @@ class ArmController:
     # ------------------------------------------------------------------- step
     def step(self, dt: float, base_pos: np.ndarray, base_quat: np.ndarray) -> None:
         for arm in self.arms.values():
+            if arm.mode == "retract":
+                arm.retract_elapsed += dt
             if arm.mode == "carry":
                 local = np.array([ARM_CARRY_BOX[0], arm.side * ARM_CARRY_BOX[1], ARM_CARRY_BOX[2]])
                 target_cup = base_pos + quat_rotate(base_quat, local) + np.array([0.0, 0.0, 0.10])
@@ -216,11 +239,23 @@ class ArmController:
             else:
                 desired = solve_arm_ik(base_pos, base_quat, target_cup, arm.side, arm.limits)
             if arm.mode == "retract" and arm.target_cup is not None:
-                if float(np.linalg.norm(self.cup_world(arm.side) - arm.target_cup)) < 0.04:
+                # A stacked box can put the nominal lift just outside the
+                # compact arm's workspace.  Do not let the arm chase an
+                # unreachable world point while the robot starts driving:
+                # finish the vertical lift, then switch to the base-relative
+                # stow pose after a bounded time even if the last 4 cm failed.
+                reached_lift = float(np.linalg.norm(
+                    self.cup_world(arm.side) - arm.target_cup)) < 0.04
+                if reached_lift or arm.retract_elapsed > 0.75:
                     arm.mode = "stow"
                     arm.path = []
                     arm.target_cup = None
                     desired = self._ready_joints(arm)
+            # Take the short way round for the two revolute angles that can
+            # wrap (yaw and the derived wrist pitch) before clipping to limits.
+            desired[0] = nearest_angle(float(desired[0]), float(arm.cmd_joints[0]))
+            desired[3] = nearest_angle(float(desired[3]), float(arm.cmd_joints[3]))
+            desired = np.clip(desired, arm.limits[:, 0], arm.limits[:, 1])
             max_step = ARM_JOINT_RATE * dt
             delta = np.clip(desired - arm.cmd_joints, -max_step, max_step)
             arm.cmd_joints += delta
@@ -229,10 +264,10 @@ class ArmController:
                 self.data.ctrl[adr] = value
 
     def _ready_joints(self, arm: ArmState) -> np.ndarray:
-        # Splayed slightly outwards so the two arms read as a V in the idle
-        # pose instead of overlapping as two vertical tubes.
+        # Raised and splayed slightly outwards: the cups park above the body
+        # and above a two-box stack instead of hanging beside the legs.
         joints = self.ready_joints.copy()
-        joints[0] = 0.55 * arm.side
+        joints[0] = ARM_READY_YAW * arm.side
         return np.clip(joints, arm.limits[:, 0], arm.limits[:, 1])
 
     # ------------------------------------------------------------- accessors
@@ -273,4 +308,5 @@ class ArmController:
             arm.target_cup = None
             arm.path = []
             arm.path_index = 0
+            arm.retract_elapsed = 0.0
         self.mujoco.mj_forward(self.model, self.data)

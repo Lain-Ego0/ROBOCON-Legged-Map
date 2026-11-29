@@ -87,20 +87,27 @@ CARGO_HALF_SIZE = 0.10
 # base_link.  Coordinates are in the base_link frame (+x forward, +y left,
 # +z up).  A 4-DoF chain (yaw + 3 pitches) lets the cup reach a 3-D point while
 # keeping the suction face vertical.
-ARM_LINK_UPPER = 0.32
-ARM_LINK_FORE = 0.30
-ARM_SHOULDER = (0.05, 0.12, 0.08)        # x, |y| (mirrored per side), z
-ARM_CUP_OFFSET = 0.18                   # wrist frame origin -> suction face
-ARM_READY_JOINTS = (0.00, -1.10, 1.40)  # yaw, shoulder, elbow (wrist = -(sum))
+# 紧凑型机械臂：上臂+前臂 0.49 m、吸杆 0.10 m。旧版 0.62 m 连杆 +
+# 0.18 m 吸杆在机身侧面形成过长的悬臂，收臂时吸盘会扫到已叠放的箱体。
+ARM_LINK_UPPER = 0.25
+ARM_LINK_FORE = 0.24
+ARM_SHOULDER = (0.05, 0.12, 0.10)       # x, |y| (mirrored per side), z
+ARM_CUP_OFFSET = 0.10                   # wrist frame origin -> suction face
+# 收臂姿态把吸盘抬到机身坐标系 z≈0.30 m（世界高度≈0.55 m），高于第二层
+# 箱顶 0.40 m，避免换臂投放时蹭到刚叠好的箱子。
+ARM_READY_JOINTS = (0.00, -1.50, 1.30)  # yaw, shoulder, elbow (wrist = -(sum))
+ARM_READY_YAW = 0.45                     # 收臂时向外张开的角度 (rad)
 ARM_JOINT_RATE = 4.0                     # rad/s target slew
-ARM_CARRY_BOX = (0.02, 0.30, 0.30)       # body-frame box centre while carried
+ARM_CARRY_BOX = (0.24, 0.30, 0.24)       # body-frame box centre while carried
 ARM_PICK_STAND_OFFSET = 0.42             # box is 0.42 m ahead of the base
 ARM_PICK_SIDE_OFFSET = 0.28              # box is 0.28 m to the arm flank
-ARM_PLACE_STAND_OFFSET = 0.46
+ARM_PLACE_STAND_OFFSET = 0.42
 ARM_PLACE_SIDE_OFFSET = 0.28
-ARM_REACH_TOLERANCE = 0.03
-ARM_HOVER_HEIGHT = 0.16
-ARM_RETRACT_LIFT = 0.14            # 落箱后先竖直抬起的距离，避免横向扫落顶层箱体
+# 吸盘必须真正贴到箱顶再吸附；3 cm 的旧容差会让箱子悬空 2 cm，释放时掉落。
+# 落箱后的竖直抬升必须留在紧凑臂可达范围内，并在收臂完成后才允许底盘移动。
+ARM_REACH_TOLERANCE = 0.006
+ARM_HOVER_HEIGHT = 0.12
+ARM_RETRACT_LIFT = 0.12            # 落箱后先竖直抬起；叠放时也在紧凑臂可达范围内
 
 # Policy command envelope (m/s, m/s, rad/s).
 CMD_LIMITS = (1.15, 0.55, 1.20)

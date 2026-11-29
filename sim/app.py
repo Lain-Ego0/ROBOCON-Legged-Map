@@ -521,9 +521,14 @@ class Simulator(threading.Thread):
         # 机械臂用控制步时钟推进（50 Hz）；位置执行器在每个物理子步内保持目标。
         base_pos, base_quat, _ = self.robot.pose()
         self.arms.step(dt, base_pos, base_quat)
+        # Keep a held box upright at its grasped heading while the arm yaw
+        # joint swings; refresh the weld offset every physics substep so the
+        # box does not visibly spin and snap back at the 50 Hz control rate.
+        self.cargo.sync_grasp_orientation()
 
         self.robot.infer_step(
             cmd,
+            pre_step=self.cargo.sync_grasp_orientation,
             post_step=self._capture_slam_sensors,
         )
         for record in self.glim_bridge.drain_poses():

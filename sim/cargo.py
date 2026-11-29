@@ -56,6 +56,7 @@ class Cargo:
     deposited_zone: str | None = None
     deposited_full: bool = False
     stack_upper: bool = False
+    held_quat: np.ndarray | None = None  # world orientation frozen at grasp
 
 
 class CargoManager:
@@ -64,9 +65,9 @@ class CargoManager:
     Boxes are real dynamic bodies: the rule-book mass is 0.3 kg, and the
     collision masks let them collide with the robot, the field walls, the
     floor and each other.  While a suction cup holds a box it follows the cup
-    kinematically and its collision is disabled so the contact solver never
-    fights the carrier.  Releasing re-enables collision before the box settles
-    in a home zone.
+    kinematically; its collision stays active against other cargo, the floor
+    and walls; it is not made collision-free while held.  Releasing simply
+    clears the weld and restores the same normal collision set.
     """
 
     def __init__(self, model, data):
@@ -143,6 +144,7 @@ class CargoManager:
             c.deposited_zone = None
             c.deposited_full = False
             c.stack_upper = False
+            c.held_quat = None
             self.data.qpos[c.qpos_adr:c.qpos_adr + 3] = c.initial
             self.data.qpos[c.qpos_adr + 3:c.qpos_adr + 7] = [1.0, 0.0, 0.0, 0.0]
             self.data.qvel[c.dof_adr:c.dof_adr + 6] = 0.0
@@ -156,11 +158,26 @@ class CargoManager:
             cargo.initial = (float(x), float(y), CARGO_Z)
         self.reset()
 
-    def _collision(self, c: Cargo, enabled: bool, conaffinity: int | None = None) -> None:
-        # contype: field/wall bit 1 + cargo bit 4; conaffinity also includes the
-        # robot bit 2 and arm bit 8 so a free box cannot be passed through.
-        self.model.geom_contype[c.geom_id] = 5 if enabled else 0
-        self.model.geom_conaffinity[c.geom_id] = (15 if conaffinity is None else conaffinity) if enabled else 0
+    def _collision(self, c: Cargo, enabled: bool, held: bool = False) -> None:
+        """Set cargo collision masks.
+
+        Free and released boxes use the normal mask: field/walls (1), robot
+        (2), cargo (4) and arm (8).  A box held by the suction cup gets a
+        dedicated bit (64) and collides with the field, robot, other cargo and
+        arm links, but not with the cup itself (32).  The cup-to-box contact is
+        the suction grasp and is represented by the weld; excluding only that
+        interface keeps the weld from fighting a penetrating contact while the
+        box remains a normal physical body against everything else.
+        """
+        if not enabled:
+            self.model.geom_contype[c.geom_id] = 0
+            self.model.geom_conaffinity[c.geom_id] = 0
+        elif held:
+            self.model.geom_contype[c.geom_id] = 64
+            self.model.geom_conaffinity[c.geom_id] = 1 | 2 | 4 | 8 | 64
+        else:
+            self.model.geom_contype[c.geom_id] = 5
+            self.model.geom_conaffinity[c.geom_id] = 15
         self.model.geom_group[c.geom_id] = 0 if enabled else 2
 
     # ------------------------------------------------------------------ arms
@@ -184,9 +201,36 @@ class CargoManager:
         self.data.eq_active[eq] = 1
         cargo.storage_departed = True
         cargo.side = side
+        cargo.held_quat = np.asarray(q2, dtype=np.float64).copy()
         self.grasp_active[cargo.index] = eq
-        # The weld carries the box; contact against the robot/arm would fight it.
-        self._collision(cargo, False)
+        # The weld carries the box.  The box still collides with the robot,
+        # arm links, other cargo, floor and walls; only the suction cup itself
+        # is excluded because that contact is the grasp represented by the weld.
+        self._collision(cargo, True, held=True)
+
+    def sync_grasp_orientation(self) -> None:
+        """Hold the box's world heading while the arm yaw joint swings.
+
+        The four-joint chain has no wrist-yaw axis, so moving from the pick pose
+        (arm yaw about 23 deg) to the carry pose (about 43 deg) rotates a rigidly
+        welded box by the same angle.  That is the "unreasonable spin" seen in
+        the viewer.  A bellows suction cup can swivel on the box top, so we keep
+        the weld's translational offset untouched and refresh only its rotational
+        offset each physics step: the box still follows the cup exactly, but
+        stays upright at the heading it had when it was grasped.
+        """
+        for cargo in self.cargo:
+            if cargo.side == 0 or cargo.held_quat is None:
+                continue
+            eq = self.grasp_active.get(cargo.index)
+            if eq is None:
+                continue
+            body = self.wrist_body[cargo.side]
+            q_wrist = np.asarray(self.data.xquat[body], dtype=np.float64)
+            rel = quat_mul(quat_conj(q_wrist), cargo.held_quat)
+            norm = float(np.linalg.norm(rel))
+            if norm > 1e-9:
+                self.model.eq_data[eq, 6:10] = rel / norm
 
     # --------------------------------------------------------------- delivery
     def zone_level(self, category: str) -> int:
@@ -209,11 +253,12 @@ class CargoManager:
         cargo = carried[0]
         eq = self.grasp_active.pop(cargo.index, self.grasp_eq[(side, cargo.index)])
         self.data.eq_active[eq] = 0
-        # Home-zone boxes collide with the floor and each other, but not with
-        # the arms: a later stack approach must not shove an already scored box.
-        self._collision(cargo, True, conaffinity=5)
+        # A released box is a normal physical body: the robot, arms, other
+        # boxes, floor and walls all interact with it again.
+        self._collision(cargo, True)
         self.data.qvel[cargo.dof_adr:cargo.dof_adr + 6] = 0.0
         cargo.side = 0
+        cargo.held_quat = None
         cargo.deposited_zone = category
         cargo.deposited_full = True
         cargo.stack_upper = bool(self.position(cargo)[2] > 0.22)

@@ -24,6 +24,15 @@
 
 `run_sim.sh` 会自动激活仓库中的 Conda 环境。GLIM 启动前会检查桥接程序的动态依赖，缺少库时会在页面状态和 `/tmp/robocon-glim-bridge.log` 中列出未解析项，避免仿真持续排队丢弃扫描。高级用法可通过 `ROBOCON_ENV_PREFIX`、`GTSAM_POINTS_INSTALL_PREFIX` 和 `GLIM_BUILD_DIR` 覆盖默认构建路径。
 
+项目只使用 `build/robocon-env` 一个 Python 环境。`scripts/with_project_env.sh` 会先剥离继承的 `VIRTUAL_ENV`/`VIRTUAL_ENV_PROMPT`，把项目前缀放到 `PATH` 最前，再核对 `sys.prefix`；即使 shell 里同时残留 `.venv`、`ROBOCON_GLIM_NATIVE_ACTIVE=1` 或另一个 Conda 前缀，也只会用 `build/robocon-env` 的解释器执行命令。旧版本的 CUDA GLIM、`glim-cpu-runtime*`、`glim-*-stable` 和根目录 `.venv` 属于遗留构建，可用以下命令清理：
+
+```bash
+./scripts/cleanup_envs.sh          # 只列出将删除的目录
+./scripts/cleanup_envs.sh --apply  # 实际删除
+```
+
+清理后保留的唯一 CPU 链路是 `build/glim-upstream`、`build/glim-conda-source`、`build/glim-conda-deps`、`build/glim-conda-runtime` 以及 `build/gtsam-points-cpu-source` / `build/gtsam-points-conda-build`。`slam3d/validate_glim.sh` 会拒绝任何仍依赖 `libcuda` / `libcudart` / `gtsam_points_cuda` 的运行库。
+
 策略模型和 GLIM 均运行在 CPU 上，不要求 NVIDIA GPU 或 CUDA Toolkit。环境定义位于 `slam3d/native-environment.yml`。策略推理固定使用 PyTorch CPU wheel，MuJoCo 使用与传感器接口匹配的 3.17.0 wheel。整个运行流程不安装或调用 CUDA。
 
 C++ 构建依赖也由 `slam3d/native-environment.yml` 固定，当前支持 Linux x86-64。构建工具链以 glibc 2.28 为目标，覆盖 glibc 2.28 及以上的常见 Linux 发行版。`gtsam_points` 使用上游 v1.2.2，GLIM 使用固定提交 `1a197c999e4865f5cab7c9cd25474128413ebbca`。首次运行配置脚本会自动获取源码、构建 CPU 版本并执行动态库验收及传感器回放。构建缓存、依赖和运行库都保存在仓库的 `build/` 目录中。GLIM CPU 后端使用 GICP 做帧间匹配、直通子图生成和 GICP 位姿图回环优化。整个运行链使用 CPU 版本 PyTorch 和 CPU-only `gtsam_points`，无需 NVIDIA 驱动或 CUDA Toolkit。
@@ -174,7 +183,7 @@ ROBOCON_LIDAR_PROFILE=high_fidelity ./run_sim.sh
 ## 6. 完整流程验收
 
 1. 启动服务并等待 `glim_valid=true`。
-2. 在任务赛中确认物资布置并启动自主任务。机器人停在箱体前方约 0.42 m、侧偏 0.28 m 的取货位，由左/右四关节机械臂把吸盘移到箱顶，吸住后举升到机身高位；归位时机械臂把箱体下放到对应颜色方格，第二箱叠放在第一箱上。
+2. 在任务赛中确认物资布置并启动自主任务。机器人停在箱体前方约 0.42 m、侧偏 0.28 m 的取货位，由左/右四关节机械臂把吸盘移到箱顶，吸住后举升到机身侧前方（世界高度约 0.50 m）；取/放前会在对准阶段把站位误差收敛到 3 cm 内，避免紧凑臂在工作空间边缘伸直。归位时机械臂把箱体下放到对应颜色方格，第二箱叠放在第一箱上。
 3. 检查机器人能够取箱、携带、到达归位区并释放物资；同类第二件物资应叠放。
 4. 任务结束时确认 8 件物资均处于 `home` 或 `stack`，任务状态为完成，机器人返回启动区。
 5. 确认 GLIM 处理数持续增加、丢帧数稳定、机器人没有跌倒。
@@ -182,9 +191,9 @@ ROBOCON_LIDAR_PROFILE=high_fidelity ./run_sim.sh
 
 ## 最近一次验证
 
-2026-11-28，物理吸盘/碰撞版本（`weld` 抓取、按实际位姿释放）用注入位姿做整场验证：8 件物资全部处理，4 件归位、4 件同类叠放；由于物理落位存在几厘米偏差，得分为 1750/1900（其中一件仪器箱为部分归位），用时 173.6 个任务秒并返回启动区。同一套任务状态机在改为物理吸盘前的实际 CPU GLIM 版本上曾完成 8/8、1800/1900、165.2 s。
+2026-11-29，紧凑机械臂版本（上臂 0.25 m、前臂 0.24 m、吸杆 0.10 m；吸盘贴顶 6 mm 内才吸附；携带箱世界朝向锁定；收臂高度高于双层箱顶）用注入位姿做 headless 整场回放：8 件物资全部处理，其中 4 件完整归位、4 件同类叠放，机械臂与自由箱体只在吸附瞬间由吸盘波纹管接触，连杆全程无刮蹭；被吸住的箱子保留机器人、机械臂连杆、地面、围墙和其他箱体的真实碰撞（仅吸盘头与箱顶的吸附界面由 weld 等效）；释放后的归位箱同样与机器人/机械臂真实碰撞；路径规划按“箱半宽 + 机器人半径”给箱体留净空；由于物理落位和叠放存在几厘米偏差，得分为 1800/1900，用时约 146–156 s 并返回启动区；取/放前的站位误差收敛到 3 cm 内，落箱后等收臂完成再起步，避免机械臂追着已开走的机身伸直到工作空间边缘。同一套控制栈还跑了 8 货位全排列和两排散布布局：全排列 1750/1900、约 141 s，散布 1800/1900、约 155 s；取箱会尝试左右臂、前方和侧向站位，无法从取箱点到达归位区的封闭布局会安全返回，而不是把剩余时间耗在重试上。该回放使用真值位姿，不代表 GLIM 定位链路。此前物理吸盘长臂版本在实际 CPU GLIM 链路上曾完成 8/8、1750/1900、173.6 s。
 
-浏览器端在同一版本上完成截图验证：MuJoCo WASM 加载 `scene.mjb`、`mj_kinematics` 更新机器人/箱体/吸盘机械臂、纸箱贴图、方向光阴影和跟随相机均正常；双箱同时吸附时箱体中心离地约 0.58 m。以软件渲染（SwiftShader）测试约 10 FPS，该数字不代表硬件 WebGL 性能。
+浏览器端在同一版本上完成截图验证：MuJoCo WASM 加载 `scene.mjb`、`mj_kinematics` 更新机器人/箱体/吸盘机械臂、纸箱贴图、方向光阴影和跟随相机均正常；双箱同时吸附时箱体中心离地约 0.50 m。以软件渲染（SwiftShader）测试约 10 FPS，该数字不代表硬件 WebGL 性能。
 
 定位误差排查：旧页面把“当前真值”与“最新 GLIM 位姿”直接相减。实测位姿年龄中位数约 158 ms；机器人以约 0.4 m/s 行进时，仅这一项就贡献约 0.06 m；转向时还会产生 5–7° 的视在偏航差，GLIM 过期或重启时进一步放大。现在 `/api/state` 同时提供时差对齐误差（`glim_error`）和旧口径（`glim_error_live`），控制端还会用机体速度/偏航角速度对不超过 0.30 s 的位姿年龄做前向补偿。稳定跟踪时对齐位置误差约 0.02–0.06 m，偏航差约 0.1–0.3°；旧口径的偏航差在转向时仍可看到约 6°，但它主要反映时间差，不是坐标变换或 GLIM 漂移。
 

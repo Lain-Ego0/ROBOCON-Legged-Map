@@ -8,8 +8,10 @@ usage() {
   cat <<'EOF'
 Usage: ./scripts/setup_env.sh [--python-only]
 
-Create or reuse the single project Conda environment. By default, build CPU GLIM
-and validate its runtime as well.
+Create or reuse the single project Conda environment at build/robocon-env.
+By default, build CPU-only GLIM and validate its runtime as well.  The project
+never uses a second Python environment; see scripts/with_project_env.sh and
+scripts/cleanup_envs.sh.
 
 Options:
   --python-only  Set up Python dependencies without building GLIM.

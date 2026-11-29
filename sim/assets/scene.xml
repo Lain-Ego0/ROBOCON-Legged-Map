@@ -1586,92 +1586,96 @@
 
 
 
-    <body name="arm_L_mount" pos="0.05 0.1200 0.08">
+    <body name="arm_L_mount" pos="0.0500 0.1200 0.1000">
       <joint name="arm_L_yaw" type="hinge" axis="0 0 1" limited="true" range="-2.8 2.8"
-             armature="0.012" damping="0.06" frictionloss="0.01"/>
-      <inertial pos="0 0 0" mass="0.030" diaginertia="0.00002 0.00002 0.00002"/>
-      <geom name="arm_L_mount_geom" type="cylinder" size="0.028 0.015"
+             armature="0.008" damping="0.05" frictionloss="0.008"/>
+      <inertial pos="0 0 0" mass="0.020" diaginertia="0.00001 0.00001 0.00001"/>
+      <geom name="arm_L_mount_geom" type="cylinder" size="0.024 0.012"
             rgba="0.15 0.17 0.21 1" contype="8" conaffinity="5"/>
       <body name="arm_L_upper" pos="0 0 0">
         <joint name="arm_L_shoulder" type="hinge" axis="0 1 0" limited="true" range="-1.8 1.8"
-               armature="0.012" damping="0.05" frictionloss="0.01"/>
-        <inertial pos="0.1600 0 0" mass="0.100" diaginertia="0.00008 0.0009 0.0009"/>
+               armature="0.010" damping="0.04" frictionloss="0.008"/>
+        <inertial pos="0.1250 0 0" mass="0.060" diaginertia="0.00003 0.0005 0.0005"/>
         <geom name="arm_L_upper_geom" type="capsule"
-              fromto="0 0 0 0.3200 0 0" size="0.018"
+              fromto="0 0 0 0.2500 0 0" size="0.015"
               rgba="0.70 0.74 0.80 1" contype="8" conaffinity="5"/>
-        <geom name="arm_L_shoulder_geom" type="sphere" size="0.032"
+        <geom name="arm_L_shoulder_geom" type="sphere" size="0.026"
               rgba="0.12 0.14 0.17 1" contype="8" conaffinity="5"/>
-        <body name="arm_L_fore" pos="0.3200 0 0">
+        <body name="arm_L_fore" pos="0.2500 0 0">
           <joint name="arm_L_elbow" type="hinge" axis="0 1 0" limited="true" range="-2.5 2.5"
-                 armature="0.010" damping="0.04" frictionloss="0.01"/>
-          <inertial pos="0.1500 0 0" mass="0.060" diaginertia="0.00004 0.00045 0.00045"/>
+                 armature="0.008" damping="0.03" frictionloss="0.008"/>
+          <inertial pos="0.1200 0 0" mass="0.040" diaginertia="0.00002 0.0003 0.0003"/>
           <geom name="arm_L_fore_geom" type="capsule"
-                fromto="0 0 0 0.3000 0 0" size="0.014"
+                fromto="0 0 0 0.2400 0 0" size="0.012"
                 rgba="0.76 0.80 0.86 1" contype="8" conaffinity="5"/>
-          <geom name="arm_L_elbow_geom" type="sphere" size="0.030"
+          <geom name="arm_L_elbow_geom" type="sphere" size="0.024"
                 rgba="0.12 0.14 0.17 1" contype="8" conaffinity="5"/>
-          <body name="arm_L_wrist" pos="0.3000 0 0">
+          <body name="arm_L_wrist" pos="0.2400 0 0">
             <joint name="arm_L_wrist_joint" type="hinge" axis="0 1 0" limited="true"
-                   range="-2.5 2.5" armature="0.008" damping="0.03" frictionloss="0.005"/>
-            <inertial pos="0 0 -0.02" mass="0.040" diaginertia="0.00002 0.00002 0.00002"/>
-            <geom name="arm_L_wrist_geom" type="sphere" size="0.028"
+                   range="-2.5 2.5" armature="0.006" damping="0.025" frictionloss="0.004"/>
+            <inertial pos="0 0 -0.012" mass="0.025" diaginertia="0.00001 0.00001 0.00001"/>
+            <geom name="arm_L_wrist_geom" type="sphere" size="0.024"
                   rgba="0.12 0.14 0.17 1" contype="8" conaffinity="5"/>
-            <!-- Vacuum tool: the stem keeps the forearm above the box top. -->
-            <geom name="arm_L_cup_base_geom" type="cylinder" size="0.032 0.010"
-                  pos="0 0 -0.016" rgba="0.10 0.11 0.13 1" contype="8" conaffinity="5"/>
-            <geom name="arm_L_cup_rim_geom" type="cylinder" size="0.042 0.007"
-                  pos="0 0 -0.038" rgba="0.035 0.040 0.045 1" contype="8" conaffinity="5"/>
-            <geom name="arm_L_cup_stem_geom" type="cylinder" size="0.012 0.058"
-                  pos="0 0 -0.104" rgba="0.20 0.22 0.25 1" contype="8" conaffinity="5"/>
-            <geom name="arm_L_cup_bellows_geom" type="cylinder" size="0.020 0.018"
-                  pos="0 0 -0.164" rgba="0.12 0.13 0.15 1" contype="8" conaffinity="5"/>
-            <site name="arm_L_cup_site" pos="0 0 -0.1800" size="0.008"
+            <!-- Compact vacuum tool: 0.10 m from wrist origin to the cup face.
+                 Cup geoms use collision bit 32; a grasped box excludes only
+                 this suction interface, not the rest of the robot/arm. -->
+            <geom name="arm_L_cup_base_geom" type="cylinder" size="0.028 0.008"
+                  pos="0 0 -0.010" rgba="0.10 0.11 0.13 1" contype="32" conaffinity="5"/>
+            <geom name="arm_L_cup_rim_geom" type="cylinder" size="0.036 0.005"
+                  pos="0 0 -0.026" rgba="0.035 0.040 0.045 1" contype="32" conaffinity="5"/>
+            <geom name="arm_L_cup_stem_geom" type="cylinder" size="0.010 0.022"
+                  pos="0 0 -0.052" rgba="0.20 0.22 0.25 1" contype="32" conaffinity="5"/>
+            <geom name="arm_L_cup_bellows_geom" type="cylinder" size="0.016 0.014"
+                  pos="0 0 -0.086" rgba="0.12 0.13 0.15 1" contype="32" conaffinity="5"/>
+            <site name="arm_L_cup_site" pos="0 0 -0.1000" size="0.008"
                   rgba="0 0 0 0"/>
           </body>
         </body>
       </body>
     </body>
 
-    <body name="arm_R_mount" pos="0.05 -0.1200 0.08">
+    <body name="arm_R_mount" pos="0.0500 -0.1200 0.1000">
       <joint name="arm_R_yaw" type="hinge" axis="0 0 1" limited="true" range="-2.8 2.8"
-             armature="0.012" damping="0.06" frictionloss="0.01"/>
-      <inertial pos="0 0 0" mass="0.030" diaginertia="0.00002 0.00002 0.00002"/>
-      <geom name="arm_R_mount_geom" type="cylinder" size="0.028 0.015"
+             armature="0.008" damping="0.05" frictionloss="0.008"/>
+      <inertial pos="0 0 0" mass="0.020" diaginertia="0.00001 0.00001 0.00001"/>
+      <geom name="arm_R_mount_geom" type="cylinder" size="0.024 0.012"
             rgba="0.15 0.17 0.21 1" contype="8" conaffinity="5"/>
       <body name="arm_R_upper" pos="0 0 0">
         <joint name="arm_R_shoulder" type="hinge" axis="0 1 0" limited="true" range="-1.8 1.8"
-               armature="0.012" damping="0.05" frictionloss="0.01"/>
-        <inertial pos="0.1600 0 0" mass="0.100" diaginertia="0.00008 0.0009 0.0009"/>
+               armature="0.010" damping="0.04" frictionloss="0.008"/>
+        <inertial pos="0.1250 0 0" mass="0.060" diaginertia="0.00003 0.0005 0.0005"/>
         <geom name="arm_R_upper_geom" type="capsule"
-              fromto="0 0 0 0.3200 0 0" size="0.018"
+              fromto="0 0 0 0.2500 0 0" size="0.015"
               rgba="0.70 0.74 0.80 1" contype="8" conaffinity="5"/>
-        <geom name="arm_R_shoulder_geom" type="sphere" size="0.032"
+        <geom name="arm_R_shoulder_geom" type="sphere" size="0.026"
               rgba="0.12 0.14 0.17 1" contype="8" conaffinity="5"/>
-        <body name="arm_R_fore" pos="0.3200 0 0">
+        <body name="arm_R_fore" pos="0.2500 0 0">
           <joint name="arm_R_elbow" type="hinge" axis="0 1 0" limited="true" range="-2.5 2.5"
-                 armature="0.010" damping="0.04" frictionloss="0.01"/>
-          <inertial pos="0.1500 0 0" mass="0.060" diaginertia="0.00004 0.00045 0.00045"/>
+                 armature="0.008" damping="0.03" frictionloss="0.008"/>
+          <inertial pos="0.1200 0 0" mass="0.040" diaginertia="0.00002 0.0003 0.0003"/>
           <geom name="arm_R_fore_geom" type="capsule"
-                fromto="0 0 0 0.3000 0 0" size="0.014"
+                fromto="0 0 0 0.2400 0 0" size="0.012"
                 rgba="0.76 0.80 0.86 1" contype="8" conaffinity="5"/>
-          <geom name="arm_R_elbow_geom" type="sphere" size="0.030"
+          <geom name="arm_R_elbow_geom" type="sphere" size="0.024"
                 rgba="0.12 0.14 0.17 1" contype="8" conaffinity="5"/>
-          <body name="arm_R_wrist" pos="0.3000 0 0">
+          <body name="arm_R_wrist" pos="0.2400 0 0">
             <joint name="arm_R_wrist_joint" type="hinge" axis="0 1 0" limited="true"
-                   range="-2.5 2.5" armature="0.008" damping="0.03" frictionloss="0.005"/>
-            <inertial pos="0 0 -0.02" mass="0.040" diaginertia="0.00002 0.00002 0.00002"/>
-            <geom name="arm_R_wrist_geom" type="sphere" size="0.028"
+                   range="-2.5 2.5" armature="0.006" damping="0.025" frictionloss="0.004"/>
+            <inertial pos="0 0 -0.012" mass="0.025" diaginertia="0.00001 0.00001 0.00001"/>
+            <geom name="arm_R_wrist_geom" type="sphere" size="0.024"
                   rgba="0.12 0.14 0.17 1" contype="8" conaffinity="5"/>
-            <!-- Vacuum tool: the stem keeps the forearm above the box top. -->
-            <geom name="arm_R_cup_base_geom" type="cylinder" size="0.032 0.010"
-                  pos="0 0 -0.016" rgba="0.10 0.11 0.13 1" contype="8" conaffinity="5"/>
-            <geom name="arm_R_cup_rim_geom" type="cylinder" size="0.042 0.007"
-                  pos="0 0 -0.038" rgba="0.035 0.040 0.045 1" contype="8" conaffinity="5"/>
-            <geom name="arm_R_cup_stem_geom" type="cylinder" size="0.012 0.058"
-                  pos="0 0 -0.104" rgba="0.20 0.22 0.25 1" contype="8" conaffinity="5"/>
-            <geom name="arm_R_cup_bellows_geom" type="cylinder" size="0.020 0.018"
-                  pos="0 0 -0.164" rgba="0.12 0.13 0.15 1" contype="8" conaffinity="5"/>
-            <site name="arm_R_cup_site" pos="0 0 -0.1800" size="0.008"
+            <!-- Compact vacuum tool: 0.10 m from wrist origin to the cup face.
+                 Cup geoms use collision bit 32; a grasped box excludes only
+                 this suction interface, not the rest of the robot/arm. -->
+            <geom name="arm_R_cup_base_geom" type="cylinder" size="0.028 0.008"
+                  pos="0 0 -0.010" rgba="0.10 0.11 0.13 1" contype="32" conaffinity="5"/>
+            <geom name="arm_R_cup_rim_geom" type="cylinder" size="0.036 0.005"
+                  pos="0 0 -0.026" rgba="0.035 0.040 0.045 1" contype="32" conaffinity="5"/>
+            <geom name="arm_R_cup_stem_geom" type="cylinder" size="0.010 0.022"
+                  pos="0 0 -0.052" rgba="0.20 0.22 0.25 1" contype="32" conaffinity="5"/>
+            <geom name="arm_R_cup_bellows_geom" type="cylinder" size="0.016 0.014"
+                  pos="0 0 -0.086" rgba="0.12 0.13 0.15 1" contype="32" conaffinity="5"/>
+            <site name="arm_R_cup_site" pos="0 0 -0.1000" size="0.008"
                   rgba="0 0 0 0"/>
           </body>
         </body>
@@ -1702,14 +1706,14 @@
     <motor name="RR_thigh"  joint="RR_thigh_joint"/>
     <motor name="RR_calf"   joint="RR_calf_joint"/>
 
-    <position name="arm_L_yaw" joint="arm_L_yaw" kp="45" kv="4" ctrlrange="-2.8 2.8" forcerange="-18 18"/>
-    <position name="arm_L_shoulder" joint="arm_L_shoulder" kp="90" kv="7" ctrlrange="-1.8 1.8" forcerange="-25 25"/>
-    <position name="arm_L_elbow" joint="arm_L_elbow" kp="70" kv="6" ctrlrange="-2.5 2.5" forcerange="-20 20"/>
-    <position name="arm_L_wrist" joint="arm_L_wrist_joint" kp="30" kv="3" ctrlrange="-2.5 2.5" forcerange="-10 10"/>
-    <position name="arm_R_yaw" joint="arm_R_yaw" kp="45" kv="4" ctrlrange="-2.8 2.8" forcerange="-18 18"/>
-    <position name="arm_R_shoulder" joint="arm_R_shoulder" kp="90" kv="7" ctrlrange="-1.8 1.8" forcerange="-25 25"/>
-    <position name="arm_R_elbow" joint="arm_R_elbow" kp="70" kv="6" ctrlrange="-2.5 2.5" forcerange="-20 20"/>
-    <position name="arm_R_wrist" joint="arm_R_wrist_joint" kp="30" kv="3" ctrlrange="-2.5 2.5" forcerange="-10 10"/></actuator>
+    <position name="arm_L_yaw" joint="arm_L_yaw" kp="35" kv="3.5" ctrlrange="-2.8 2.8" forcerange="-12 12"/>
+    <position name="arm_L_shoulder" joint="arm_L_shoulder" kp="70" kv="6" ctrlrange="-1.8 1.8" forcerange="-18 18"/>
+    <position name="arm_L_elbow" joint="arm_L_elbow" kp="55" kv="5" ctrlrange="-2.5 2.5" forcerange="-14 14"/>
+    <position name="arm_L_wrist" joint="arm_L_wrist_joint" kp="24" kv="2.5" ctrlrange="-2.5 2.5" forcerange="-8 8"/>
+    <position name="arm_R_yaw" joint="arm_R_yaw" kp="35" kv="3.5" ctrlrange="-2.8 2.8" forcerange="-12 12"/>
+    <position name="arm_R_shoulder" joint="arm_R_shoulder" kp="70" kv="6" ctrlrange="-1.8 1.8" forcerange="-18 18"/>
+    <position name="arm_R_elbow" joint="arm_R_elbow" kp="55" kv="5" ctrlrange="-2.5 2.5" forcerange="-14 14"/>
+    <position name="arm_R_wrist" joint="arm_R_wrist_joint" kp="24" kv="2.5" ctrlrange="-2.5 2.5" forcerange="-8 8"/></actuator>
 <sensor><accelerometer name="imu_accel" site="imu_lidar_site"/><gyro name="imu_gyro" site="imu_lidar_site"/></sensor>
 <equality>    <weld name="grasp_L_0" body1="arm_L_wrist" body2="block_0" active="false" solref="0.002 1" solimp="0.98 0.999 0.0001"/>
     <weld name="grasp_L_1" body1="arm_L_wrist" body2="block_1" active="false" solref="0.002 1" solimp="0.98 0.999 0.0001"/>

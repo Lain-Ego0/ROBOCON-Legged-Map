@@ -12,10 +12,23 @@ if [[ "$GTSAM_POINTS_PREFIX" != /* ]]; then
 fi
 ENVIRONMENT_FILE="$ROOT/slam3d/native-environment.yml"
 
+# Drop an inherited venv activation before conda.  A shell can have
+# VIRTUAL_ENV=.venv *and* CONDA_PREFIX=<project>, with .venv/bin ahead of the
+# project prefix on PATH; conda activate is then a no-op and "python" is the
+# wrong interpreter.  This is the multi-environment mix we explicitly forbid.
+if [[ -n "${VIRTUAL_ENV:-}" ]]; then
+  VENV_BIN="${VIRTUAL_ENV%/}/bin"
+  PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -vxF -- "$VENV_BIN" | paste -sd: -)"
+  unset VIRTUAL_ENV VIRTUAL_ENV_PROMPT
+fi
+
 env_ready() {
-  # 已在项目环境内（例如 GLIM 原生构建或激活的虚拟环境）时不重复切换；
-  # 但必须确认解释器真的带着仿真与策略推理依赖，避免用错环境后运行到一半才报错。
-  command -v python >/dev/null 2>&1 || return 1
+  # Only skip activation when the actual interpreter belongs to the project
+  # prefix.  CONDA_PREFIX alone is not enough: a stale venv can shadow it.
+  local py
+  py="$(command -v python 2>/dev/null || true)"
+  [[ -n "$py" ]] || return 1
+  [[ "$(dirname "$(dirname "$py")")" == "$ENV_PREFIX" ]] || return 1
   python - <<'PY' >/dev/null 2>&1
 import importlib
 
@@ -24,13 +37,16 @@ for module in ("mujoco", "torch", "onnxruntime"):
 PY
 }
 
-if [[ "${ROBOCON_GLIM_NATIVE_ACTIVE:-}" == "1" ]] && env_ready; then
-  exec "$@"
-fi
-
 if (($# == 0)); then
   printf 'Usage: ./scripts/with_project_env.sh command [args...]\n' >&2
   exit 2
+fi
+
+# Only skip activation when the *exact* project prefix is already active and
+# the interpreter on PATH is the project one.  A stale
+# ROBOCON_GLIM_NATIVE_ACTIVE or a shadowing .venv must not mix sites.
+if [[ "${CONDA_PREFIX:-}" == "$ENV_PREFIX" ]] && env_ready; then
+  exec "$@"
 fi
 
 if [[ "$(uname -s)" != "Linux" || "$(uname -m)" != "x86_64" ]]; then
@@ -50,6 +66,10 @@ fi
 CONDA_BASE="$(conda info --base)"
 source "$CONDA_BASE/etc/profile.d/conda.sh"
 conda activate "$ENV_PREFIX"
+# conda activate can leave the old venv bin ahead of the project prefix when
+# both were active; force the project prefix to the front and clear the cache.
+export PATH="$ENV_PREFIX/bin:$PATH"
+hash -r
 
 export ROBOCON_ENV_PREFIX="$ENV_PREFIX"
 export ROBOCON_GLIM_NATIVE_PREFIX="$ENV_PREFIX"
@@ -58,5 +78,14 @@ export CMAKE_PREFIX_PATH="$ENV_PREFIX:$GTSAM_POINTS_PREFIX${CMAKE_PREFIX_PATH:+:
 export ROBOCON_GLIM_LIBRARY_DIRS="$ENV_PREFIX/lib:$GTSAM_POINTS_PREFIX/lib${ROBOCON_GLIM_LIBRARY_DIRS:+:$ROBOCON_GLIM_LIBRARY_DIRS}"
 export LD_LIBRARY_PATH="$ENV_PREFIX/lib:$GTSAM_POINTS_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export ROBOCON_GLIM_NATIVE_ACTIVE=1
+unset PYTHONHOME
+
+# Refuse to run if activation did not land in the single project environment.
+ACTIVE_PREFIX="$(python -c 'import sys; print(sys.prefix)')"
+if [[ "$(realpath "$ACTIVE_PREFIX")" != "$(realpath "$ENV_PREFIX")" ]]; then
+  printf 'Refusing to run in %s; expected the project environment %s.\n' \
+    "$ACTIVE_PREFIX" "$ENV_PREFIX" >&2
+  exit 1
+fi
 
 exec "$@"
