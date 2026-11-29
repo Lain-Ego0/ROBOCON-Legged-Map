@@ -12,7 +12,19 @@ if [[ "$GTSAM_POINTS_PREFIX" != /* ]]; then
 fi
 ENVIRONMENT_FILE="$ROOT/slam3d/native-environment.yml"
 
-if [[ "${ROBOCON_GLIM_NATIVE_ACTIVE:-}" == "1" ]]; then
+env_ready() {
+  # 已在项目环境内（例如 GLIM 原生构建或激活的虚拟环境）时不重复切换；
+  # 但必须确认解释器真的带着仿真与策略推理依赖，避免用错环境后运行到一半才报错。
+  command -v python >/dev/null 2>&1 || return 1
+  python - <<'PY' >/dev/null 2>&1
+import importlib
+
+for module in ("mujoco", "torch", "onnxruntime"):
+    importlib.import_module(module)
+PY
+}
+
+if [[ "${ROBOCON_GLIM_NATIVE_ACTIVE:-}" == "1" ]] && env_ready; then
   exec "$@"
 fi
 

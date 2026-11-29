@@ -33,7 +33,7 @@ printf '\nChecking Python simulator dependencies...\n'
 ./scripts/with_project_env.sh python - <<'PY'
 import importlib
 
-for module in ("mujoco", "numpy", "PIL", "scipy", "torch"):
+for module in ("mujoco", "numpy", "PIL", "scipy", "torch", "onnxruntime", "imageio_ffmpeg"):
     importlib.import_module(module)
 
 import mujoco

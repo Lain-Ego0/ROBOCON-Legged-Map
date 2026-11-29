@@ -23,3 +23,5 @@ dependencies:
       - --extra-index-url https://pypi.org/simple
       - mujoco==3.17.0
       - torch==2.5.1+cpu
+      - onnxruntime>=1.16
+      - imageio-ffmpeg>=0.4
