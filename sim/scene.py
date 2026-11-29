@@ -5,7 +5,8 @@ import pathlib
 import re
 
 from .config import (
-    ARM_CUP_OFFSET, ARM_LINK_FORE, ARM_LINK_UPPER, ARM_SHOULDER, CARGO_MASS,
+    ARM_CUP_OFFSET, ARM_CUP_RADIUS, ARM_LINK_FORE, ARM_LINK_UPPER,
+    ARM_SHOULDER, CARGO_MASS,
 )
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -113,7 +114,7 @@ def _arms_fragment() -> str:
                  this suction interface, not the rest of the robot/arm. -->
             <geom name="arm_{tag}_cup_base_geom" type="cylinder" size="0.028 0.008"
                   pos="0 0 -0.010" rgba="0.10 0.11 0.13 1" contype="32" conaffinity="5"/>
-            <geom name="arm_{tag}_cup_rim_geom" type="cylinder" size="0.036 0.005"
+            <geom name="arm_{tag}_cup_rim_geom" type="cylinder" size="{ARM_CUP_RADIUS:.4f} 0.005"
                   pos="0 0 -0.026" rgba="0.035 0.040 0.045 1" contype="32" conaffinity="5"/>
             <geom name="arm_{tag}_cup_stem_geom" type="cylinder" size="0.010 0.022"
                   pos="0 0 -0.052" rgba="0.20 0.22 0.25 1" contype="32" conaffinity="5"/>

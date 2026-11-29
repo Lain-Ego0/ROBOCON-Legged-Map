@@ -93,6 +93,8 @@ ARM_LINK_UPPER = 0.25
 ARM_LINK_FORE = 0.24
 ARM_SHOULDER = (0.05, 0.12, 0.10)       # x, |y| (mirrored per side), z
 ARM_CUP_OFFSET = 0.10                   # wrist frame origin -> suction face
+ARM_CUP_RADIUS = 0.036                  # outer suction-rim radius
+ARM_GRASP_MARGIN = 0.006                # cup rim must stay this far inside the box top
 # 收臂姿态把吸盘抬到机身坐标系 z≈0.30 m（世界高度≈0.55 m），高于第二层
 # 箱顶 0.40 m，避免换臂投放时蹭到刚叠好的箱子。
 ARM_READY_JOINTS = (0.00, -1.50, 1.30)  # yaw, shoulder, elbow (wrist = -(sum))

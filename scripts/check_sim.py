@@ -237,6 +237,9 @@ def main() -> int:
                 assert abs(cup[0] - box_center[0]) < 0.015, "cup not over box centre in x"
                 assert abs(cup[1] - box_center[1]) < 0.015, "cup not over box centre in y"
                 assert abs(cup[2] - box_center[2] - 0.10) < 0.010, "cup did not settle on box top"
+                assert arms.grasp_coverage(
+                    side, box_center, data.xquat[cargo.cargo[idx].body_id]
+                ), "cup rim is not fully inside the box top"
                 cargo.attach(cargo.cargo[idx], side)
                 arms.carry(side)
                 reached[side] = True

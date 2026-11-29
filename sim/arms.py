@@ -16,10 +16,13 @@ import numpy as np
 from .config import (
     ARM_CARRY_BOX,
     ARM_CUP_OFFSET,
+    ARM_CUP_RADIUS,
+    ARM_GRASP_MARGIN,
     ARM_HOVER_HEIGHT,
     ARM_JOINT_RATE,
     ARM_LINK_FORE,
     ARM_LINK_UPPER,
+    CARGO_HALF_SIZE,
     ARM_READY_JOINTS,
     ARM_READY_YAW,
     ARM_RETRACT_LIFT,
@@ -269,6 +272,27 @@ class ArmController:
         joints = self.ready_joints.copy()
         joints[0] = ARM_READY_YAW * arm.side
         return np.clip(joints, arm.limits[:, 0], arm.limits[:, 1])
+
+    # ------------------------------------------------------------- coverage
+    def grasp_coverage(self, side: int, box_center: np.ndarray,
+                       box_quat: np.ndarray | None = None,
+                       half: float = CARGO_HALF_SIZE) -> bool:
+        """Return True when the whole cup rim is inside the box top face.
+
+        The suction cup is smaller than the 200 mm box, so "cover the box"
+        means the cup face is fully on the top surface, not overhanging an
+        edge.  The box pose is used only as a physical contact check.
+        """
+        cup = self.cup_world(side)
+        offset = np.asarray(cup, dtype=np.float64) - np.asarray(box_center, dtype=np.float64)
+        if box_quat is not None:
+            offset = quat_rotate_inv(np.asarray(box_quat, dtype=np.float64), offset)
+        limit = float(half) - ARM_CUP_RADIUS - ARM_GRASP_MARGIN
+        return (
+            abs(float(offset[0])) <= limit
+            and abs(float(offset[1])) <= limit
+            and abs(float(offset[2]) - float(half)) <= 0.012
+        )
 
     # ------------------------------------------------------------- accessors
     def cup_world(self, side: int) -> np.ndarray:

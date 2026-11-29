@@ -44,8 +44,10 @@ def _quat_rotate(q, v):
 def _camera_basis(base_quat):
     pitch = CAMERA_PITCH
     fwd_local = np.array([math.cos(pitch), 0.0, -math.sin(pitch)])
-    right_local = np.array([0.0, 1.0, 0.0])
-    up_local = np.cross(fwd_local, right_local)
+    # Camera-right in the base frame is -y (the robot's right side).  Using
+    # +y here produced a horizontally mirrored image and mirrored overlay.
+    right_local = np.array([0.0, -1.0, 0.0])
+    up_local = np.cross(right_local, fwd_local)
     return (
         _quat_rotate(base_quat, fwd_local),
         _quat_rotate(base_quat, right_local),

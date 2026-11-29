@@ -112,6 +112,7 @@ class PickTask:
         self.phase_elapsed = 0.0
         self.replans = 0
         self.stuck_recoveries = 0
+        self.coverage_wait = 0.0
         self.side = 1
         self.box_center = None
         self._dbg_t = -10.0
@@ -309,7 +310,37 @@ class PickTask:
                 self.box_center = self.m._pos(self.cargo)
             self.m.arms.pick(self.side, self.box_center)
             if self.m.arms.is_reached(self.side, ARM_REACH_TOLERANCE):
-                self.m.cargo.attach(self.cargo, self.side)
+                box_quat = None
+                if self.m.m_robot is not None:
+                    box_quat = self.m.m_robot.data.xquat[self.cargo.body_id]
+                # Coverage is a physical contact check against the actual box
+                # top, not the arm's control target.  A cup overhanging an edge
+                # must not attach.
+                if self.m.arms.grasp_coverage(
+                    self.side, self.m.cargo.position(self.cargo), box_quat
+                ):
+                    self.m.cargo.attach(self.cargo, self.side)
+                else:
+                    # The fixed camera can see a partial top while the arm is
+                    # close.  Retry with one fresh visual centre before giving
+                    # up; never weld with the cup overhanging an edge.
+                    self.coverage_wait += dt
+                    if self.coverage_wait < 0.9:
+                        self.m.refresh_perception()
+                        recentre = self.m._pos(self.cargo)
+                        if float(np.linalg.norm(recentre - self.box_center)) > 0.004:
+                            self.box_center = recentre
+                            self.m.arms.pick(self.side, self.box_center)
+                            self.m.log(
+                                f"吸盘覆盖不足 #{self.cargo.index} · 视觉微调", "info")
+                        return np.zeros(3, dtype=np.float32)
+                    self.t.state = "failed"
+                    self.t.note = "吸盘未完全覆盖箱顶"
+                    self.m.log(
+                        f"吸盘未完全覆盖 #{self.cargo.index} 箱顶 · 不吸附",
+                        "warn",
+                    )
+                    return np.zeros(3, dtype=np.float32)
                 self.m.arms.carry(self.side)
                 self.t.state = "lift"
                 self.phase_elapsed = 0.0
