@@ -515,6 +515,10 @@ class LidarScanner3D:
         self.point_times: list[np.ndarray] = []
         self.points: list[tuple[float, float, float, float]] = []
         base_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "base_link")
+        # Exclude the robot's own subtree from the ray casts.  Without this the
+        # scan contains ~20% self-returns from the legs at 0.1-0.3 m, which are
+        # a strong moving structure for GICP to lock onto.
+        self.base_body = int(base_id)
         self.robot_bodies = set()
         for body_id in range(model.nbody):
             parent = body_id
@@ -570,7 +574,7 @@ class LidarScanner3D:
             np.ascontiguousarray(flat_world.reshape(-1)),
             self.geomgroup,
             1,
-            -1,
+            self.base_body,
             geom_ids,
             distances,
             None,

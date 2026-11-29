@@ -8,6 +8,9 @@ HERE = Path(__file__).resolve().parent
 ASSETS = HERE / "assets"
 SCENE = ASSETS / "scene.xml"
 POLICY = ASSETS / "sdog_supermimic_flat.onnx"
+# Obstacle course uses the rough-terrain policy from the quadruped lab (same
+# 47x5 blind observation layout, same PD gains and action scales).
+POLICY_OBSTACLE = ASSETS / "sdog_supermimic_rough.onnx"
 WEB = HERE / "web"
 
 HOST = "127.0.0.1"
@@ -51,6 +54,16 @@ HOME_ORDER = ("food", "tool", "instrument", "medicine")
 START_LOGISTICS = (7.60, 0.00, 0.34)
 START_OBSTACLE = (0.00, 0.00, 0.34)
 START_MANUAL = (7.60, 0.00, 0.34)
+# Obstacle front-end runs as an independent simulator/page on its own port.
+OBSTACLE_PORT = 8732
+START_OBSTACLE_COURSE = (0.00, 0.00, 0.34)
+ROUTES = HERE / "routes"
+OBSTACLE_ROUTE_FILE = ROUTES / "obstacle_default.json"
+ELEVATION_RESOLUTION = 0.06
+# GLIM's preprocessor samples down to a fixed budget; the rough course has few
+# vertical features, so the obstacle front-end uses a denser spin (120 k rays/s)
+# to keep GICP alive where the arena is almost flat.
+OBSTACLE_LIDAR_RAYS = 12000
 
 # Free-space guidepoints used by the obstacle demonstration.  Each checkpoint
 # is (x, y, label, points).

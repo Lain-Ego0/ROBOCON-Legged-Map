@@ -74,13 +74,28 @@ a diagnostic only.
 
 ![Mission capture](docs/media/mission.gif)
 
-### Three modes
+### Two independent front-ends
 
-| Mode | What it does |
-| --- | --- |
-| **Mission** | 8-box logistics run with the rule-book scoring tree |
-| **Obstacle** | Checkpoint tour over the obstacle course (high wall, bridges, tires, frames) |
-| **Manual** | WASD + QE driving with a speed boost, for free exploration |
+The mission and the obstacle course are **separate simulators** with their own
+scene, policy, page and port — no shared world, no shared state:
+
+| | Mission | Obstacle |
+| --- | --- | --- |
+| Entry point | `python -m sim.app` (`./run_sim.sh`) | `python -m sim.obstacle_app` (`./run_obstacle.sh`) |
+| Page | <http://127.0.0.1:8731/> | <http://127.0.0.1:8732/> |
+| Scene | field + robot + two suction arms + 8 boxes | field + robot only |
+| Policy | flat-terrain checkpoint | rough-terrain checkpoint |
+| Control | decision tree, pick & place | reference-trajectory tracking |
+
+The obstacle page tracks a **manually authored reference route** (`sim/routes/*.json`),
+builds a 2.5-D elevation map from the LiDAR and depth points, and uses it to slow
+down or stop before steps the robot cannot clear. Details and the shared/distinct
+module map: [`sim/docs/obstacle.md`](sim/docs/obstacle.md).
+
+![Obstacle course](docs/media/obstacle.png)
+
+The dashboard still offers manual driving (WASD + QE) on the mission page for free
+exploration.
 
 ## Quick start
 
@@ -103,6 +118,16 @@ autonomous mission actually runs in:
 ./scripts/setup_env.sh          # creates the env, builds GLIM, runs its self-check
 ./run_sim.sh --port 8731 --no-open
 ```
+
+The obstacle course is a second, independent simulator and page:
+
+```bash
+./run_obstacle.sh --port 8732 --no-open   # http://127.0.0.1:8732/
+```
+
+It uses the rough-terrain checkpoint shipped in `sim/assets/sdog_supermimic_rough.onnx`
+and the reference route in `sim/routes/obstacle_default.json`
+(regenerate with `./scripts/with_project_env.sh python scripts/make_route.py`).
 
 ## Installation
 
@@ -178,7 +203,8 @@ wrong interpreter.
 
 | Command | Purpose |
 | --- | --- |
-| `./run_sim.sh [--port 8731] [--no-open]` | start the simulator + web UI |
+| `./run_sim.sh [--port 8731] [--no-open]` | start the mission simulator + web UI |
+| `./run_obstacle.sh [--port 8732] [--no-open]` | start the obstacle simulator + web UI |
 | `./scripts/setup_env.sh [--python-only]` | create the Conda env, optionally build CPU GLIM |
 | `./scripts/with_project_env.sh <cmd>` | run any command inside the project environment |
 | `./scripts/with_project_env.sh python scripts/check_sim.py` | scene / arm / grasp acceptance checks |
@@ -187,6 +213,7 @@ wrong interpreter.
 | `./scripts/cleanup_envs.sh [--apply]` | list (or delete) legacy env/build trees |
 | `./slam3d/build_glim.sh` | rebuild just the CPU GLIM bridge |
 | `./slam3d/validate_glim.sh` | verify the GLIM binary's shared libraries |
+| `./scripts/with_project_env.sh python scripts/make_route.py` | expand the obstacle checkpoints into a reference route |
 | `./scripts/with_project_env.sh python slam3d/replay_mujoco.py` | replay recorded scans through GLIM |
 
 Useful simulator flags: `--port`, `--host`, `--width`, `--height`, `--no-open`,
@@ -196,7 +223,12 @@ Useful simulator flags: `--port`, `--host`, `--width`, `--height`, `--no-open`,
 
 | Path | Responsibility |
 | --- | --- |
-| [`sim/app.py`](sim/app.py) | simulator loop, HTTP server, telemetry, GLIM pose integration |
+| [`sim/app.py`](sim/app.py) | mission simulator loop, telemetry, GLIM integration |
+| [`sim/obstacle_app.py`](sim/obstacle_app.py) | obstacle simulator loop (route tracking, elevation map) |
+| [`sim/web_server.py`](sim/web_server.py) | HTTP front-end shared by both simulators |
+| [`sim/state.py`](sim/state.py) | shared front-end state (pose packet, telemetry, flags) |
+| [`sim/route.py`](sim/route.py) | reference trajectory + pure-pursuit tracker |
+| [`sim/terrain.py`](sim/terrain.py) | elevation map, depth point cloud, terrain queries |
 | [`sim/scene.py`](sim/scene.py) | composes `scene.xml` from field + robot + arms + cargo |
 | [`sim/robot.py`](sim/robot.py) | SuperMimic ONNX policy, observations, PD actuation |
 | [`sim/arms.py`](sim/arms.py) | arm IK, joint slewing, cup pose, grasp coverage |
@@ -208,7 +240,8 @@ Useful simulator flags: `--port`, `--host`, `--width`, `--height`, `--no-open`,
 | [`sim/glim_bridge.py`](sim/glim_bridge.py) | bounded IPC bridge to the native GLIM process |
 | [`sim/minimap.py`](sim/minimap.py) | rendered tactical field map |
 | [`sim/config.py`](sim/config.py) | geometry, ports, scoring and sensor constants |
-| [`sim/web/`](sim/web) | dashboard (`index.html`, `app.js`) and MuJoCo WASM + Three.js viewer |
+| [`sim/web/`](sim/web) | mission dashboard (`index.html`), obstacle dashboard (`obstacle.html`) and the shared WASM + Three.js viewer |
+| [`sim/routes/`](sim/routes) | hand-authored reference trajectories |
 | [`slam3d/`](slam3d) | GLIM build, patches, configs and validation |
 | [`scripts/`](scripts) | environment setup, checks, recording, asset vendoring |
 
@@ -237,7 +270,8 @@ The dashboard is a thin client over a small JSON API — handy for scripting:
 | `/api/pose` | GET | binary pose packet for the WASM viewer |
 | `/api/mission` | POST | `start` / `pause` / `resume` / `reset` / `relocalize` |
 | `/api/storage-layout` | POST | confirm the 8 storage positions before a run |
-| `/api/mode` | POST | `logistics` / `obstacle` / `manual` |
+| `/api/mode` | POST | `logistics` / `obstacle` / `manual` (mission page) |
+| `/api/obstacle` | POST | `start` / `pause` / `resume` / `reset` / `relocalize` (obstacle page) |
 | `/api/camera` | POST | `chase` / `top` / `wide` / `orbit` (+ orbit deltas) |
 | `/api/keys` | POST | manual driving keys |
 | `/scene.mjb`, `/map.png`, `/api/perception.jpg` | GET | compiled model, tactical map, depth panel |

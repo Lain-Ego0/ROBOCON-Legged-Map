@@ -7,6 +7,8 @@ __pycache__/
 # Generated compact MuJoCo model for the browser renderer.
 /sim/assets/scene.mjb
 /sim/assets/scene.mjb.gz
+/sim/assets/scene_obstacle.mjb
+/sim/assets/scene_obstacle.mjb.gz
 
 # Vendored browser modules; run scripts/vendor_web_assets.sh after checkout.
 /sim/web/vendor/

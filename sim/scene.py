@@ -13,7 +13,11 @@ HERE = pathlib.Path(__file__).resolve().parent
 ASSETS = HERE / "assets"
 FIELD = ASSETS / "field.xml"
 ROBOT = ASSETS / "sdog2.xml"
+# Two independent worlds: the logistics mission (arms + cargo) and the
+# obstacle course (locomotion only, no arms, no cargo).
 SCENE = ASSETS / "scene.xml"
+SCENE_OBSTACLE = ASSETS / "scene_obstacle.xml"
+SCENES = {"mission": SCENE, "obstacle": SCENE_OBSTACLE}
 
 # Cargo categories in rule-book order.
 CATEGORIES = ("food", "tool", "instrument", "medicine")
@@ -162,20 +166,29 @@ def _grasp_equalites_fragment() -> str:
     return "\n".join(rows)
 
 
-def build() -> pathlib.Path:
-    """Compose assets/scene.xml and return its path."""
+def build(kind: str = "mission") -> pathlib.Path:
+    """Compose one of the compiled scenes and return its path.
+
+    ``kind="mission"`` keeps the dual suction arms and the eight cargo boxes;
+    ``kind="obstacle"`` is a locomotion-only world (field + robot) so the
+    obstacle simulator does not pay for arm actuation, cargo contacts or grasp
+    constraints.
+    """
+    if kind not in SCENES:
+        raise ValueError(f"unknown scene kind: {kind}")
+    mission = kind == "mission"
     field = FIELD.read_text(encoding="utf-8")
     defaults, robot_assets, robot_world, actuators = _robot_fragment()
 
     # Correct the rule-book home-zone colours (the source map had R/G swapped).
-    for kind, rgba in HOME_COLORS.items():
+    for home_kind, rgba in HOME_COLORS.items():
         field = re.sub(
-            rf'(<geom name="extra_home_{kind}"[^>]*?rgba=")[^"]+(")',
+            rf'(<geom name="extra_home_{home_kind}"[^>]*?rgba=")[^"]+(")',
             rf'\g<1>{rgba}\g<2>', field, count=1,
         )
 
-    arms = _arms_fragment()
-    arm_actuators = _arm_actuators_fragment()
+    arms = _arms_fragment() if mission else ""
+    arm_actuators = _arm_actuators_fragment() if mission else ""
 
     # Embed the robot assets and scoped defaults.
     field = field.replace(
@@ -195,7 +208,7 @@ def build() -> pathlib.Path:
     # Cargo boxes.  Collision flags are explicit because the robot default class
     # only covers robot geoms.
     blocks = []
-    for i, (x, y, category) in enumerate(STORAGE):
+    for i, (x, y, category) in zip(range(len(STORAGE) if mission else 0), STORAGE):
         # Rule book: 200 mm cube, mass <= 0.3 kg.  Collision bits expose the
         # box to the robot (bit 2), the field/walls (bit 1) and the other boxes
         # (bit 4); boxes therefore cannot be walked or driven through.
@@ -217,19 +230,24 @@ def build() -> pathlib.Path:
         'size="0.045 0.0125 0.0125" pos="0.06 0 0.26" '
         'rgba="0.06 0.07 0.09 1" contype="0" conaffinity="0"/>'
     )
-    robot_with_arms = (
-        robot_world[:base_close] + '\n' + arms + '\n' + camera_pod + '\n  '
-        + robot_world[base_close:]
+    robot_body = (
+        robot_world[:base_close] + '\n' + (arms + '\n' if arms else '')
+        + camera_pod + '\n  ' + robot_world[base_close:]
     )
     field = field.replace(
         '</worldbody>',
-        robot_with_arms + '\n' + '\n'.join(blocks) + '\n  </worldbody>', 1)
-    field = field.replace('</mujoco>', f'<actuator>{actuators}\n{arm_actuators}</actuator>\n</mujoco>', 1)
-    field = field.replace(
-        '</mujoco>',
+        robot_body + '\n' + '\n'.join(blocks) + '\n  </worldbody>', 1)
+    actuator_block = f'<actuator>{actuators}\n{arm_actuators}</actuator>\n'
+    if not mission:
+        actuator_block = f'<actuator>{actuators}</actuator>\n'
+    field = field.replace('</mujoco>', actuator_block + '</mujoco>', 1)
+    sensor_block = (
         '<sensor><accelerometer name="imu_accel" site="imu_lidar_site"/>'
         '<gyro name="imu_gyro" site="imu_lidar_site"/></sensor>\n'
-        f'<equality>{_grasp_equalites_fragment()}</equality>\n</mujoco>', 1)
+    )
+    if mission:
+        sensor_block += f'<equality>{_grasp_equalites_fragment()}</equality>\n'
+    field = field.replace('</mujoco>', sensor_block + '</mujoco>', 1)
 
     # Cinematic viewport and lighting for the WebUI.
     field = re.sub(
@@ -278,9 +296,11 @@ def build() -> pathlib.Path:
 
         field = pattern.sub(_floor, field, count=1)
     field = "\n".join(line.rstrip() for line in field.splitlines()) + "\n"
-    SCENE.write_text(field, encoding="utf-8")
-    return SCENE
+    target = SCENES[kind]
+    target.write_text(field, encoding="utf-8")
+    return target
 
 
 if __name__ == "__main__":
-    print(build())
+    for scene_kind in SCENES:
+        print(build(scene_kind))

@@ -9,20 +9,20 @@ import argparse
 import gzip
 import json
 import math
-import mimetypes
 import os
 import pathlib
 import struct
 import threading
 import time
 from collections import deque
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from http.server import ThreadingHTTPServer
 
 import mujoco
 import numpy as np
 
 from . import scene as scene_builder
+from .state import SimState
+from .web_server import SimHTTPHandler as Handler
 from .arms import ArmController
 from .cargo import CargoManager
 from .config import (
@@ -68,37 +68,6 @@ MODES = {
         "spawn": START_MANUAL,
     },
 }
-
-
-class SimState:
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.stop = threading.Event()
-        self.paused = False
-        self.pose_lock = threading.Lock()
-        self.pose_packet = b""
-        self.pose_seq = 0
-        self.pose_time = 0.0
-        self.scene_bytes: bytes = b""
-        self.scene_gzip: bytes = b""
-        self.scene_version = 0
-        self.reset_id = 0
-        self.camera_mode = "chase"
-        self.orbit_azimuth = 135.0
-        self.orbit_elevation = -28.0
-        self.orbit_distance = 6.0
-        self.reset_requested = False
-        self.layout_requested: list[tuple[float, float]] | None = None
-        self.layout_confirmed = False
-        self.layout_applied = threading.Event()
-        self.relocalize_requested = False
-        self.pending_mode: str | None = None
-        self.keys: set[str] = set()
-        self.telemetry: dict = {"ok": False}
-        self.map_png = b""
-        self.depth_jpeg = b""
-        self.config: dict = {}
-        self.error: str | None = None
 
 
 class ObstacleTour:
@@ -849,150 +818,24 @@ class Simulator(threading.Thread):
         self._last_command = cmd
 
 
-class Handler(BaseHTTPRequestHandler):
-    server_version = "Robocon2027Sim/1.0"
-
-    def log_message(self, fmt, *args):
-        return
-
-    @property
-    def state(self) -> SimState:
-        return self.server.state
-
-    def _json(self, obj, code=200):
-        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def _file(self, path: pathlib.Path, content_type: str):
-        try:
-            body = path.read_bytes()
-        except OSError:
-            self.send_error(404)
-            return
-        self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def do_GET(self):
-        path = urlparse(self.path).path
-        if path == "/":
-            return self._file(WEB / "index.html", "text/html; charset=utf-8")
-        if path == "/static/style.css":
-            return self._file(WEB / "style.css", "text/css; charset=utf-8")
-        if path == "/static/app.js":
-            return self._file(WEB / "app.js", "application/javascript; charset=utf-8")
-        if path == "/api/perception.jpg":
-            body = self.state.depth_jpeg
-            if not body:
-                self.send_error(503, "waiting for depth frame")
-                return
-            self.send_response(200)
-            self.send_header("Content-Type", "image/jpeg")
-            self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-        if path == "/map.png":
-            body = self.state.map_png
-            self.send_response(200)
-            self.send_header("Content-Type", "image/png")
-            self.send_header("Cache-Control", "no-cache")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-        if path == "/api/config":
-            return self._json(self.state.config)
-        if path == "/api/state":
-            with self.state.lock:
-                data = self.state.telemetry
-            return self._json(data)
-        if path == "/scene.mjb":
-            accept = self.headers.get("Accept-Encoding", "")
-            gz = "gzip" in accept and bool(self.state.scene_gzip)
-            body = self.state.scene_gzip if gz else self.state.scene_bytes
-            if not body:
-                self.send_error(503, "scene binary is still compiling")
-                return
-            self.send_response(200)
-            self.send_header("Content-Type", "application/octet-stream")
-            self.send_header("Cache-Control", "no-cache")
-            if gz:
-                self.send_header("Content-Encoding", "gzip")
-                self.send_header("Vary", "Accept-Encoding")
-            self.send_header("X-Scene-Version", str(self.state.scene_version))
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-        if path == "/api/pose":
-            with self.state.pose_lock:
-                body = self.state.pose_packet
-            if not body:
-                self.send_error(503, "waiting for first pose")
-                return
-            self.send_response(200)
-            self.send_header("Content-Type", "application/octet-stream")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-        if path.startswith("/static/"):
-            rel = path[len("/static/"):]
-            if not rel or ".." in rel or rel.startswith("/"):
-                self.send_error(404)
-                return
-            target = (WEB / rel).resolve()
-            try:
-                target.relative_to(WEB.resolve())
-            except ValueError:
-                self.send_error(404)
-                return
-            ext = target.suffix.lower()
-            content_type = {
-                ".js": "application/javascript; charset=utf-8",
-                ".mjs": "application/javascript; charset=utf-8",
-                ".css": "text/css; charset=utf-8",
-                ".wasm": "application/wasm",
-                ".map": "application/json; charset=utf-8",
-                ".html": "text/html; charset=utf-8",
-                ".json": "application/json; charset=utf-8",
-            }.get(ext) or mimetypes.guess_type(str(target))[0] or "application/octet-stream"
-            return self._file(target, content_type)
-        self.send_error(404)
-
-    def do_POST(self):
-        path = urlparse(self.path).path
-        try:
-            length = min(int(self.headers.get("Content-Length", "0")), 65536)
-            payload = json.loads(self.rfile.read(length) or b"{}")
-        except (ValueError, json.JSONDecodeError):
-            return self._json({"error": "invalid json"}, 400)
+    # ------------------------------------------------------------- HTTP API
+    def api_post(self, path, payload):
+        """Mission-specific POST endpoints; camera/keys live in the web layer."""
         if path == "/api/mission":
             action = payload.get("action")
             with self.state.lock:
                 if action == "start":
-                    if self.server.sim.started:
-                        return self._json({"ok": True, "already": True})
-                    if self.server.sim.mode == "logistics" and not self.state.layout_confirmed:
-                        return self._json({"error": "请先确认物资布置"}, 409)
-                    self.server.sim.auto_start_at = None
-                    self.server.sim.started = True
+                    if self.started:
+                        return {"ok": True, "already": True}, 200
+                    if self.mode == "logistics" and not self.state.layout_confirmed:
+                        return {"error": "请先确认物资布置"}, 409
+                    self.auto_start_at = None
+                    self.started = True
                     self.state.paused = False
-                    if self.server.sim.mode == "logistics":
-                        self.server.sim.mission.start()
-                    elif self.server.sim.tour is not None:
-                        self.server.sim.tour.start_tour()
+                    if self.mode == "logistics":
+                        self.mission.start()
+                    elif self.tour is not None:
+                        self.tour.start_tour()
                 elif action == "pause":
                     self.state.paused = True
                 elif action == "resume":
@@ -1002,11 +845,11 @@ class Handler(BaseHTTPRequestHandler):
                     self.state.paused = False
                 elif action == "relocalize":
                     self.state.relocalize_requested = True
-            return self._json({"ok": True})
+            return {"ok": True}, 200
         if path == "/api/storage-layout":
             raw = payload.get("storage")
             if not isinstance(raw, list) or len(raw) != len(STORAGE):
-                return self._json({"error": "需要提供全部 8 个物块位置"}, 400)
+                return {"error": "需要提供全部 8 个物块位置"}, 400
             positions = []
             try:
                 entries = sorted(raw, key=lambda item: int(item["id"]))
@@ -1022,46 +865,25 @@ class Handler(BaseHTTPRequestHandler):
                         if abs(x - ox) < 0.2 and abs(y - oy) < 0.2:
                             raise ValueError("物块之间不能重叠")
             except (KeyError, TypeError, ValueError, OverflowError) as exc:
-                return self._json({"error": str(exc) or "物块坐标无效"}, 400)
+                return {"error": str(exc) or "物块坐标无效"}, 400
             with self.state.lock:
-                if self.server.sim.started or self.server.sim.mode != "logistics":
-                    return self._json({"error": "仅可在任务赛启动前编辑物资布置"}, 409)
+                if self.started or self.mode != "logistics":
+                    return {"error": "仅可在任务赛启动前编辑物资布置"}, 409
                 self.state.layout_confirmed = False
                 self.state.layout_applied.clear()
                 self.state.layout_requested = positions
             if not self.state.layout_applied.wait(timeout=3.0):
-                return self._json({"error": "仿真未能应用物资布置"}, 503)
-            return self._json({"ok": True})
+                return {"error": "仿真未能应用物资布置"}, 503
+            return {"ok": True}, 200
         if path == "/api/mode":
             mode = payload.get("mode")
             if mode not in MODES:
-                return self._json({"error": "unknown mode"}, 400)
+                return {"error": "unknown mode"}, 400
             with self.state.lock:
                 self.state.pending_mode = mode
                 self.state.paused = False
-            return self._json({"ok": True})
-        if path == "/api/camera":
-            mode = payload.get("mode")
-            with self.state.lock:
-                if mode in ("chase", "top", "wide", "orbit"):
-                    self.state.camera_mode = mode
-                    if mode == "orbit":
-                        self.state.orbit_azimuth = float(payload.get("azimuth", self.state.orbit_azimuth))
-                        self.state.orbit_elevation = float(payload.get("elevation", self.state.orbit_elevation))
-                        self.state.orbit_distance = float(payload.get("distance", self.state.orbit_distance))
-                elif mode == "orbit_delta":
-                    self.state.camera_mode = "orbit"
-                    self.state.orbit_azimuth = (self.state.orbit_azimuth + float(payload.get("dazimuth", 0.0))) % 360.0
-                    self.state.orbit_elevation = float(np.clip(self.state.orbit_elevation + float(payload.get("delevation", 0.0)), -88.0, 20.0))
-                    self.state.orbit_distance = float(np.clip(self.state.orbit_distance + float(payload.get("ddistance", 0.0)), 1.8, 18.0))
-            return self._json({"ok": True})
-        if path == "/api/keys":
-            keys = payload.get("keys", [])
-            valid = {"w", "a", "s", "d", "q", "e", "space", "shift"}
-            with self.state.lock:
-                self.state.keys = {str(k).lower() for k in keys if str(k).lower() in valid}
-            return self._json({"ok": True})
-        self.send_error(404)
+            return {"ok": True}, 200
+        return None
 
 
 def main():
