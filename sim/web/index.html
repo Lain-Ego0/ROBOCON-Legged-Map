@@ -136,6 +136,37 @@
         </div>
 
         <div class="toast" id="toast"></div>
+
+        <div class="modal" id="drawOverlay" hidden>
+          <div class="modal-panel wide">
+            <div class="modal-head">
+              <div>
+                <h3>绘制参考轨迹</h3>
+                <span class="modal-hint" id="drawHint">点击地图添加航点 · 双击或“完成并应用”结束</span>
+              </div>
+              <div class="modal-actions">
+                <button id="btnDrawUndo">撤销</button>
+                <button id="btnDrawClear">清除</button>
+                <button id="btnDrawCancel">取消</button>
+                <button id="btnDrawDone" class="primary">完成并应用</button>
+              </div>
+            </div>
+            <div class="draw-stage"><canvas id="drawCanvas"></canvas></div>
+            <div class="draw-foot"><span id="drawInfo">0 个航点 · 0.0 m</span></div>
+          </div>
+        </div>
+
+        <div class="modal" id="guideModal" hidden>
+          <div class="modal-panel small">
+            <div class="guide-step" id="guideStep">1 / 3</div>
+            <h3 id="guideTitle">障碍赛使用引导</h3>
+            <p id="guideBody">在左上角“任务模式”选择“障碍赛”。</p>
+            <div class="modal-actions">
+              <button id="btnGuideSkip">跳过</button>
+              <button id="btnGuideNext" class="primary">下一步</button>
+            </div>
+          </div>
+        </div>
       </div>
       <div class="stage-foot">
         <span id="policyInfo">S-DOG STUDENT · 45-DIM OBS · ACTUATED SUCTION-CUP MANIPULATION</span>
@@ -150,17 +181,12 @@
           <div class="map-tools">
             <button id="btnLayoutEdit" class="mission-only" title="拖动小地图中的物块调整位置">编辑物资</button>
             <button id="btnLayoutConfirm" class="mission-only" hidden>确认布置</button>
-            <div class="map-tabs"><button class="on" data-view="mission">任务赛</button><button data-view="obstacle">障碍赛</button></div>
+            <button id="btnDrawRoute" class="obstacle-only">绘制轨迹</button>
           </div>
         </div>
         <div class="minimap-box"><canvas id="minimap"></canvas><div class="map-overlay" id="mapLabel">MISSION FIELD</div></div>
         <div class="layout-hint" id="layoutHint" hidden>拖动物块布置 · 靠近红色存放位自动吸附</div>
-        <div class="route-tools obstacle-only">
-          <button id="btnRouteApply" class="primary">应用轨迹</button>
-          <button id="btnRouteUndo">撤销</button>
-          <button id="btnRouteClear">清除</button>
-          <span id="routeHint">按住左键在地图上画参考轨迹</span>
-        </div>
+        <div class="route-status obstacle-only" id="routeStatus">未绘制参考轨迹</div>
         <div class="map-legend mission-only">
           <span><i class="sw robot"></i>机器人</span><span><i class="sw path"></i>规划路径</span>
           <span><i class="sw scan"></i>LiDAR</span><span><i class="sw zone"></i>归位区</span>

@@ -17,8 +17,9 @@
   let paused = false;
   let cameraMode = "chase";
   let mapView = "mission";
-  let routeDraft = [];
-  let routeDrawing = false;
+  let routeDraft = [];          // waypoints inside the drawing overlay
+  let drawCursor = null;        // rubber-band cursor in world coordinates
+  let guideIndex = 0;
   let mapImg = null;
   let lastPoll = performance.now();
   let lastSimTime = 0;
@@ -112,19 +113,18 @@
       $("#layoutHint").hidden = true;
       $("#minimap").classList.remove("layout-editing");
     }
-    $("#btnStart").disabled = id === "logistics" && !layoutConfirmed;
+    $("#btnStart").disabled = (id === "logistics" && !layoutConfirmed)
+      || (id === "obstacle" && !state?.obstacle?.route);
     $("#btnLayoutEdit").disabled = started || id !== "logistics";
     if (id === "manual") setCamera("wide");
     setMapView(id === "obstacle" ? "obstacle" : "mission");
+    if (id === "obstacle") setTimeout(maybeShowGuide, 400);
   }
 
   function setMapView(view) {
     mapView = view;
-    $$(".map-tabs button").forEach((b) => b.classList.toggle("on", b.dataset.view === view));
     const label = $("#mapLabel");
     if (label) label.textContent = view === "obstacle" ? "OBSTACLE COURSE · 障碍赛区" : "MISSION FIELD · 任务赛区";
-    const canvas = $("#minimap");
-    if (canvas) canvas.classList.toggle("route-editing", view === "obstacle" && mode === "obstacle");
     resizeCanvas();
   }
 
@@ -206,6 +206,7 @@
   function bindControls() {
     $("#btnStart").onclick = async () => {
       if (!layoutConfirmed && mode === "logistics") { toast("请先编辑并确认物资布置", "warn"); return; }
+      if (mode === "obstacle" && !state?.obstacle?.route) { toast("请先点“绘制轨迹”画一条参考轨迹", "warn"); return; }
       const ok = await post("/api/mission", { action: "start" });
       if (ok) {
         started = true;
@@ -272,19 +273,13 @@
     $$(".cam").forEach((b) => {
       b.onclick = () => setCamera(b.dataset.cam);
     });
-    $$(".map-tabs button").forEach((b) => {
-      b.onclick = () => setMapView(b.dataset.view);
-    });
-    $("#btnRouteClear").onclick = () => { routeDraft = []; drawMap(); };
-    $("#btnRouteUndo").onclick = () => { routeDraft.pop(); drawMap(); };
-    $("#btnRouteApply").onclick = async () => {
-      if (routeDraft.length < 2) { toast("至少画两个点", "warn"); return; }
-      const ok = await post("/api/route", { points: routeDraft });
-      if (ok && ok.ok) {
-        routeDraft = [];
-        toast(`参考轨迹已下发 · ${ok.route?.length ?? 0} m`);
-      }
-    };
+    $("#btnDrawRoute").onclick = () => openDrawOverlay();
+    $("#btnDrawUndo").onclick = () => { routeDraft.pop(); drawOverlayScene(); };
+    $("#btnDrawClear").onclick = () => { routeDraft = []; drawOverlayScene(); };
+    $("#btnDrawCancel").onclick = () => closeDrawOverlay();
+    $("#btnDrawDone").onclick = () => applyDraftRoute();
+    $("#btnGuideSkip").onclick = () => closeGuide();
+    $("#btnGuideNext").onclick = () => nextGuide();
     const mapCanvas = $("#minimap");
     const mapPoint = (event) => {
       const r = mapCanvas.getBoundingClientRect();
@@ -300,15 +295,6 @@
       return [(px - ox) / scale + x0, y1 - (py - oy) / scale];
     };
     mapCanvas.addEventListener("pointerdown", (event) => {
-      if (mode === "obstacle" && mapView === "obstacle") {
-        const [x, y] = mapPoint(event);
-        routeDraft = [[x, y]];
-        routeDrawing = true;
-        mapCanvas.setPointerCapture(event.pointerId);
-        event.preventDefault();
-        drawMap();
-        return;
-      }
       if (!layoutEditing || started) return;
       const [x, y] = mapPoint(event);
       const index = config.storage.findIndex((p) => Math.hypot(p.x - x, p.y - y) < 0.24);
@@ -318,16 +304,6 @@
       event.preventDefault();
     });
     mapCanvas.addEventListener("pointermove", (event) => {
-      if (routeDrawing) {
-        const [x, y] = mapPoint(event);
-        const last = routeDraft[routeDraft.length - 1];
-        if (!last || Math.hypot(x - last[0], y - last[1]) > 0.07) {
-          routeDraft.push([x, y]);
-          drawMap();
-        }
-        event.preventDefault();
-        return;
-      }
       if (!layoutDrag || event.pointerId !== layoutDrag.pointerId) return;
       let [x, y] = mapPoint(event);
       x = clamp(x, 8.2, 13.8); y = clamp(y, -1.8, 1.8);
@@ -445,7 +421,8 @@
     started = !!s.started;
     paused = !!s.paused;
     if (!layoutEditing && s.layout_confirmed !== undefined) layoutConfirmed = !!s.layout_confirmed;
-    $("#btnStart").disabled = mode === "logistics" && !layoutConfirmed;
+    const hasRoute = mode !== "obstacle" || Boolean(state?.obstacle?.route);
+    $("#btnStart").disabled = (mode === "logistics" && !layoutConfirmed) || !hasRoute;
     $("#btnLayoutEdit").disabled = started || mode !== "logistics";
     render();
   }
@@ -564,11 +541,18 @@
 
   // ------------------------------------------------------------- obstacle
   function renderObstacle(ob) {
-    const route = ob.route || {};
+    const route = ob.route || null;
     const terrain = ob.terrain || {};
-    const total = route.total || 0;
-    $("#routeName").textContent = route.name || "route";
-    $("#routeProgress").textContent = `${(route.progress || 0).toFixed(1)} / ${total.toFixed(1)}`;
+    const total = route?.total || 0;
+    const hasRoute = Boolean(route);
+    const status = $("#routeStatus");
+    if (status) {
+      status.textContent = hasRoute
+        ? `已应用参考轨迹 · ${total.toFixed(1)} m · ${(route.points || []).length} 航点`
+        : "未绘制参考轨迹 · 点右上角“绘制轨迹”";
+    }
+    $("#routeName").textContent = hasRoute ? route.name : "—";
+    $("#routeProgress").textContent = `${(route?.progress || 0).toFixed(1)} / ${total.toFixed(1)}`;
     $("#routeBar").style.width = `${clamp(((route.progress || 0) / Math.max(total, 0.1)) * 100, 0, 100)}%`;
     $("#kvRemain").textContent = `${(route.remain || 0).toFixed(2)} m`;
     $("#kvCross").textContent = `${(route.cross_track || 0).toFixed(3)} m`;
@@ -656,6 +640,157 @@
     }
   }
 
+
+  // ------------------------------------------------------- route drawing
+  const DRAW_BOUNDS = [-7.2, 7.6, -3.0, 3.0];
+
+  function drawView(w, h) {
+    const [x0, x1, y0, y1] = DRAW_BOUNDS;
+    const pad = 12;
+    const s = Math.min((w - pad * 2) / (x1 - x0), (h - pad * 2) / (y1 - y0));
+    const ox = pad + ((w - pad * 2) - (x1 - x0) * s) / 2;
+    const oy = pad + ((h - pad * 2) - (y1 - y0) * s) / 2;
+    return { s, ox, oy, x0, x1, y0, y1, X: (x) => ox + (x - x0) * s, Y: (y) => oy + (y1 - y) * s };
+  }
+
+  function drawWorld(e) {
+    const c = $("#drawCanvas");
+    const r = c.getBoundingClientRect();
+    const v = drawView(c.width, c.height);
+    const px = (e.clientX - r.left) * c.width / r.width;
+    const py = (e.clientY - r.top) * c.height / r.height;
+    return [(px - v.ox) / v.s + v.x0, v.y1 - (py - v.oy) / v.s];
+  }
+
+  function openDrawOverlay() {
+    if (mode !== "obstacle") { toast("请先切到障碍赛模式", "warn"); return; }
+    routeDraft = [];
+    drawCursor = null;
+    const overlay = $("#drawOverlay");
+    overlay.hidden = false;
+    const c = $("#drawCanvas");
+    c.onclick = (e) => { routeDraft.push(drawWorld(e)); drawOverlayScene(); };
+    c.ondblclick = (e) => { e.preventDefault(); applyDraftRoute(); };
+    c.onmousemove = (e) => { drawCursor = drawWorld(e); drawOverlayScene(); };
+    c.onmouseleave = () => { drawCursor = null; drawOverlayScene(); };
+    requestAnimationFrame(() => { sizeDrawCanvas(); drawOverlayScene(); });
+  }
+
+  function closeDrawOverlay() {
+    $("#drawOverlay").hidden = true;
+    routeDraft = [];
+    drawCursor = null;
+    drawMap();
+  }
+
+  function sizeDrawCanvas() {
+    const c = $("#drawCanvas");
+    if (!c) return;
+    const r = c.getBoundingClientRect();
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    c.width = Math.max(480, Math.round(r.width * dpr));
+    c.height = Math.max(320, Math.round(r.height * dpr));
+  }
+
+  function drawOverlayScene() {
+    const c = $("#drawCanvas");
+    if (!c) return;
+    const ctx = c.getContext("2d");
+    const w = c.width, h = c.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = "#05090f"; ctx.fillRect(0, 0, w, h);
+    const v = drawView(w, h);
+    if (mapImg && mapImg.complete) {
+      const iw = mapImg.naturalWidth, ih = mapImg.naturalHeight;
+      const [wx0, wx1, wy0, wy1] = WORLD;
+      ctx.globalAlpha = 0.95;
+      ctx.drawImage(mapImg,
+        (v.x0 - wx0) / (wx1 - wx0) * iw, (wy1 - v.y1) / (wy1 - wy0) * ih,
+        (v.x1 - v.x0) / (wx1 - wx0) * iw, (v.y1 - v.y0) / (wy1 - wy0) * ih,
+        v.ox, v.oy, (v.x1 - v.x0) * v.s, (v.y1 - v.y0) * v.s);
+      ctx.globalAlpha = 1;
+    }
+    // existing applied route, faint
+    const applied = state?.obstacle?.route?.points || [];
+    if (applied.length > 1) {
+      ctx.beginPath();
+      applied.forEach((p, i) => i ? ctx.lineTo(v.X(p[0]), v.Y(p[1])) : ctx.moveTo(v.X(p[0]), v.Y(p[1])));
+      ctx.strokeStyle = "rgba(89,239,199,.35)"; ctx.lineWidth = Math.max(1.5, v.s * 0.012);
+      ctx.stroke();
+    }
+    // draft
+    if (routeDraft.length) {
+      ctx.beginPath();
+      routeDraft.forEach((p, i) => i ? ctx.lineTo(v.X(p[0]), v.Y(p[1])) : ctx.moveTo(v.X(p[0]), v.Y(p[1])));
+      ctx.strokeStyle = "#f4b35a"; ctx.lineWidth = Math.max(2, v.s * 0.018);
+      ctx.stroke();
+      for (const [px, py] of routeDraft) {
+        ctx.beginPath(); ctx.arc(v.X(px), v.Y(py), Math.max(3, v.s * 0.05), 0, Math.PI * 2);
+        ctx.fillStyle = "#ffd08a"; ctx.fill();
+        ctx.strokeStyle = "#1a1206"; ctx.lineWidth = 1; ctx.stroke();
+      }
+      if (drawCursor) {
+        const last = routeDraft[routeDraft.length - 1];
+        ctx.beginPath();
+        ctx.moveTo(v.X(last[0]), v.Y(last[1]));
+        ctx.lineTo(v.X(drawCursor[0]), v.Y(drawCursor[1]));
+        ctx.strokeStyle = "rgba(244,179,90,.55)"; ctx.lineWidth = 1.6;
+        ctx.setLineDash([6, 5]); ctx.stroke(); ctx.setLineDash([]);
+      }
+    }
+    const length = routeDraft.reduce((acc, p, i) => i
+      ? acc + Math.hypot(p[0] - routeDraft[i - 1][0], p[1] - routeDraft[i - 1][1]) : 0, 0);
+    $("#drawInfo").textContent = `${routeDraft.length} 个航点 · ${length.toFixed(1)} m`;
+    $("#btnDrawDone").disabled = routeDraft.length < 2;
+    $("#btnDrawUndo").disabled = routeDraft.length === 0;
+    $("#btnDrawClear").disabled = routeDraft.length === 0;
+  }
+
+  async function applyDraftRoute() {
+    if (routeDraft.length < 2) { toast("至少添加两个航点", "warn"); return; }
+    const ok = await post("/api/route", { points: routeDraft });
+    if (ok && ok.ok) {
+      closeDrawOverlay();
+      toast(`参考轨迹已应用 · ${ok.route?.length ?? 0} m`);
+    }
+  }
+
+  // ------------------------------------------------------------- guide
+  const GUIDE_STEPS = [
+    ["切到障碍赛", "在左上角“任务模式”里选择“障碍赛”。场地态势会自动切到障碍赛场地，任务赛的物资/决策树面板会隐藏。"],
+    ["绘制参考轨迹", "点场地态势右上角的“绘制轨迹”，会弹出放大的地图：点击添加航点，双击或“完成并应用”结束。"],
+    ["开始跟踪", "点“开始跟踪”。机器人用 GLIM 定位跟踪轨迹，并按高程图在障碍前自动降速。"],
+  ];
+
+  function guideSeen() {
+    try { return localStorage.getItem("robocon.guide.obstacle") === "1"; } catch { return true; }
+  }
+
+  function maybeShowGuide() {
+    if (mode !== "obstacle" || guideSeen()) return;
+    showGuide(0);
+  }
+
+  function showGuide(index) {
+    guideIndex = index;
+    const [title, body] = GUIDE_STEPS[index];
+    $("#guideStep").textContent = `${index + 1} / ${GUIDE_STEPS.length}`;
+    $("#guideTitle").textContent = title;
+    $("#guideBody").textContent = body;
+    $("#btnGuideNext").textContent = index + 1 >= GUIDE_STEPS.length ? "完成" : "下一步";
+    $("#guideModal").hidden = false;
+  }
+
+  function nextGuide() {
+    if (guideIndex + 1 >= GUIDE_STEPS.length) { closeGuide(); return; }
+    showGuide(guideIndex + 1);
+  }
+
+  function closeGuide() {
+    $("#guideModal").hidden = true;
+    try { localStorage.setItem("robocon.guide.obstacle", "1"); } catch { /* ignore */ }
+  }
+
   function fmtPose(p) {
     if (!p) return "--";
     return `${p[0].toFixed(2)}, ${p[1].toFixed(2)}, ${(p[2] * 180 / Math.PI).toFixed(0)}°`;
@@ -684,7 +819,7 @@
   // ---------------------------------------------------------------- minimap
   const WORLD = [-7.35, 14.35, -3.15, 3.15];
   function viewBounds() {
-    if (mapView === "mission") return [7.05, 14.32, -2.28, 2.28];
+    if (mode !== "obstacle") return [7.05, 14.32, -2.28, 2.28];
     return [-7.2, 7.6, -3.0, 3.0];
   }
 
@@ -742,12 +877,6 @@
           ctx.beginPath(); ctx.arc(X(px), Y(py), Math.max(1.4, s * 0.012), 0, Math.PI * 2);
           ctx.fillStyle = "rgba(89,239,199,.75)"; ctx.fill();
         }
-      }
-      if (routeDraft.length > 1) {
-        ctx.beginPath();
-        routeDraft.forEach((p, i) => i ? ctx.lineTo(X(p[0]), Y(p[1])) : ctx.moveTo(X(p[0]), Y(p[1])));
-        ctx.strokeStyle = "#f4b35a"; ctx.lineWidth = Math.max(2, s * 0.018);
-        ctx.setLineDash([s * 0.06, s * 0.04]); ctx.stroke(); ctx.setLineDash([]);
       }
     }
     // Path

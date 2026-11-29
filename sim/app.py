@@ -157,12 +157,14 @@ class Simulator(threading.Thread):
         self.lidar3d = self.lidars3d["logistics"]
         self.elevation = ElevationMap(ELEVATION_RESOLUTION)
         self.depth_cloud = DepthCloud(model, self.data)
-        route_path = pathlib.Path(OBSTACLE_ROUTE_FILE)
-        if route_path.exists():
-            self.route = ReferenceRoute.from_json(route_path)
-        else:
-            self.route = ReferenceRoute.from_waypoints(OBSTACLE_ROUTE, name="obstacle-default")
-        self.tracker = RouteTracker(self.route)
+        # The obstacle route is authored in the dashboard; a file can still be
+        # supplied on the command line for headless runs.
+        route_arg = getattr(self.args, "route", None)
+        self.route = None
+        self.tracker = None
+        if route_arg:
+            self.route = ReferenceRoute.from_json(route_arg)
+            self.tracker = RouteTracker(self.route)
         self.imu_accel_adr, self.imu_gyro_adr = self._sensor_addresses(model)
         self.scoring = RuleScoring()
         self.perception = PerceptionWorld(model, self.data, self.cargo)
@@ -239,7 +241,7 @@ class Simulator(threading.Thread):
                 "hardware_target_point_rate_hz": 200000.0,
             },
             "obstacle": {
-                "route": self.route.to_dict(),
+                "route": self.route.to_dict() if self.route else None,
                 "policy": POLICY_OBSTACLE.name,
                 "policy_note": "S-Dog SuperMimic rough, 47 obs x 5 history, blind",
                 "elevation": {"resolution": ELEVATION_RESOLUTION, "cols": 160, "rows": 64},
@@ -320,11 +322,13 @@ class Simulator(threading.Thread):
         self.last_reloc_attempt = -10.0
         self.last_score = 0.0
         if self.mode == "obstacle":
-            self.tracker.reset()
+            if self.tracker is not None:
+                self.tracker.reset()
             self.elevation.reset()
             self.terrain_guard = {"rise": 0.0, "drop": 0.0, "known": 0.0,
                                   "blocked": False, "scale": 1.0}
-            self.obstacle_info = {"progress": 0.0, "remain": round(self.route.length, 3),
+            self.obstacle_info = {"progress": 0.0,
+                                  "remain": round(self.route.length, 3) if self.route else 0.0,
                                   "cross_track": 0.0, "heading_error": 0.0,
                                   "done": False, "lookahead": [0.0, 0.0]}
         self.depth_clock = 0.0
@@ -366,6 +370,8 @@ class Simulator(threading.Thread):
 
     def _terrain_speed(self, pose) -> float:
         """Slow down when the reference line leaves the traversable envelope."""
+        if self.route is None or self.tracker is None:
+            return 1.0
         look = self.route.point_at(min(self.route.length, self.tracker.s + 0.9))
         base_h = self.elevation.height_at(float(pose[0]), float(pose[1]), unknown=0.0)
         report = self.elevation.step_report((float(pose[0]), float(pose[1])), look, base_h)
@@ -585,7 +591,9 @@ class Simulator(threading.Thread):
             cmd = np.zeros(3, dtype=np.float32)
             self.obstacle_info["done"] = self.tracker.done if self.tracker else False
         elif self.mode == "obstacle":
-            if self.started:
+            if self.tracker is None:
+                cmd = np.zeros(3, dtype=np.float32)
+            elif self.started:
                 scale = self._terrain_speed(navigation_pose)
                 cmd, self.obstacle_info = self.tracker.command(navigation_pose, speed_scale=scale)
             else:
@@ -739,7 +747,7 @@ class Simulator(threading.Thread):
                 path = [[round(x, 2), round(y, 2)] for x, y in follower.plan.points[::2]]
                 if follower.plan.points:
                     target = list(follower.plan.points[-1])
-        elif self.mode == "obstacle":
+        elif self.mode == "obstacle" and self.route is not None:
             task = mission_t.get("task")
             path = [[round(float(x), 2), round(float(y), 2)] for x, y in self.route.points[::2]]
             target = list(self.obstacle_info.get("lookahead", [0.0, 0.0]))
@@ -795,7 +803,7 @@ class Simulator(threading.Thread):
                 "glim_localizer_delta": None if self._glim_localizer_delta is None else round(float(self._glim_localizer_delta), 3),
             },
             "obstacle": {
-                "route": {
+                "route": None if self.route is None else {
                     "name": self.route.name,
                     "progress": round(float(self.obstacle_info.get("progress", 0.0)), 3),
                     "remain": round(float(self.obstacle_info.get("remain", 0.0)), 3),
@@ -870,6 +878,8 @@ class Simulator(threading.Thread):
                         return {"ok": True, "already": True}, 200
                     if self.mode == "logistics" and not self.state.layout_confirmed:
                         return {"error": "请先确认物资布置"}, 409
+                    if self.mode == "obstacle" and self.tracker is None:
+                        return {"error": "请先在地图上绘制参考轨迹"}, 409
                     self.auto_start_at = None
                     self.started = True
                     self.state.paused = False
@@ -961,6 +971,7 @@ def main():
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--no-autostart", action="store_true")
+    parser.add_argument("--route", default=None, help="reference route JSON for obstacle mode")
     parser.add_argument("--no-open", action="store_true")
     args = parser.parse_args()
     sources = (

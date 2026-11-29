@@ -180,13 +180,31 @@ button{font-family:inherit}
 .sw{width:8px;height:8px;border-radius:2px;display:inline-block}
 .sw.robot{background:var(--mint);border-radius:50%}.sw.path{background:var(--cyan)}.sw.scan{background:#5f7d94}.sw.zone{background:var(--amber)}
 .sw.route{background:#59efc7}.sw.draft{background:#f4b35a}
-.route-tools{display:flex;gap:6px;align-items:center;margin-top:8px}
-.route-tools button{border:1px solid var(--line);background:rgba(12,22,32,.8);color:var(--text);font-size:9.5px;
-  font-weight:700;padding:5px 9px;border-radius:6px;cursor:pointer}
-.route-tools button.primary{border-color:rgba(89,239,199,.55);color:var(--mint);background:rgba(89,239,199,.10)}
-.route-tools span{margin-left:auto;font-size:9px;color:var(--dim)}
+.route-status{margin-top:8px;font:10px var(--mono);color:#8fa5b8;letter-spacing:.02em}
+#btnDrawRoute{color:#dbe8f6}
+#btnDrawRoute:hover{color:#8bcaff}
 #minimap.route-editing{cursor:crosshair;touch-action:none}
 body.mode-obstacle .map-card{flex:1 1 auto}
+.draw-stage{position:relative;height:min(72vh,720px);border-radius:12px;overflow:hidden;border:1px solid var(--line);background:#05090f}
+#drawCanvas{display:block;width:100%;height:100%;cursor:crosshair}
+.draw-foot{margin-top:8px;font:10px var(--mono);color:#8fa5b8}
+.modal{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;
+  background:rgba(3,7,12,.72);backdrop-filter:blur(3px)}
+.modal[hidden]{display:none}
+.modal-panel{width:min(92vw,760px);background:#0b1420;color:#dbe8f6;border:1px solid #2c3f52;border-radius:16px;
+  padding:16px 18px;box-shadow:0 30px 80px rgba(0,0,0,.55)}
+.modal-panel.wide{width:min(94vw,1320px)}
+.modal-panel.small{width:min(90vw,460px)}
+.modal-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+.modal-head h3,.modal-panel h3{margin:0;font-size:15px;letter-spacing:.02em}
+.modal-hint{display:block;margin-top:4px;font:10px var(--mono);color:#7f95ad}
+.modal-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.modal-actions button{border:1px solid #34434d;background:#141f2b;color:#dbe8f6;
+  font-size:10.5px;font-weight:700;padding:7px 12px;border-radius:8px;cursor:pointer}
+.modal-actions button:disabled{opacity:.4;cursor:not-allowed}
+.modal-actions button.primary{border-color:rgba(89,239,199,.55);color:var(--mint);background:rgba(89,239,199,.12)}
+.modal-panel p{margin:6px 0 14px;font-size:12px;line-height:1.7;color:#a9b7c0}
+.guide-step{font:700 10px var(--mono);color:#59efc7;letter-spacing:.14em;margin-bottom:6px}
 
 .depth-card .card-head{margin-bottom:8px}
 .depth-frame{position:relative;width:100%;background:#03070c;border:1px solid var(--line);border-radius:8px;overflow:hidden;aspect-ratio:330/106}
