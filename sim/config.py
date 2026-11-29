@@ -103,8 +103,10 @@ ARM_JOINT_RATE = 4.0                     # rad/s target slew
 ARM_CARRY_BOX = (0.24, 0.30, 0.24)       # body-frame box centre while carried
 ARM_PICK_STAND_OFFSET = 0.42             # box is 0.42 m ahead of the base
 ARM_PICK_SIDE_OFFSET = 0.28              # box is 0.28 m to the arm flank
-ARM_PLACE_STAND_OFFSET = 0.42
-ARM_PLACE_SIDE_OFFSET = 0.28
+# 0.44/0.30 keeps the quadruped's body and swinging feet further from the
+# 200 mm home-zone boxes; the compact arm still reaches the top.
+ARM_PLACE_STAND_OFFSET = 0.44
+ARM_PLACE_SIDE_OFFSET = 0.30
 # 吸盘必须真正贴到箱顶再吸附；3 cm 的旧容差会让箱子悬空 2 cm，释放时掉落。
 # 落箱后的竖直抬升必须留在紧凑臂可达范围内，并在收臂完成后才允许底盘移动。
 ARM_REACH_TOLERANCE = 0.006

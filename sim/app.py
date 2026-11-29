@@ -215,6 +215,9 @@ class Simulator(threading.Thread):
         self._glim_bad_since: float | None = None
         self._glim_guard_reason: str | None = None
         self._glim_localizer_delta: float | None = None
+        self.robot_cargo_contacts: list[str] = []
+        self._robot_cargo_pairs_seen: set[str] = set()
+        self.robot_cargo_contact_events = 0
         self.distance = 0.0
         self.last_gt = None
         self.gt_history: deque = deque(maxlen=600)
@@ -379,6 +382,9 @@ class Simulator(threading.Thread):
         self._glim_bad_since = None
         self._glim_guard_reason = None
         self._glim_localizer_delta = None
+        self.robot_cargo_contacts = []
+        self._robot_cargo_pairs_seen = set()
+        self.robot_cargo_contact_events = 0
         if not first and hasattr(self, "glim_bridge"):
             self.glim_generation = self.glim_bridge.reset()
         self.scan_clock = 0.0
@@ -503,6 +509,29 @@ class Simulator(threading.Thread):
             if hasattr(self, "glim_bridge"):
                 self.glim_bridge.close()
 
+    def _record_robot_cargo_contacts(self) -> None:
+        """Track foot/body contact with cargo for home-zone clearance tuning."""
+        hits = []
+        for contact in self.data.contact[:self.data.ncon]:
+            g1, g2 = int(contact.geom1), int(contact.geom2)
+            n1 = self.model.geom(g1).name or ""
+            n2 = self.model.geom(g2).name or ""
+            if n1.startswith("block_") and not n2.startswith(("arm_", "block_")):
+                body = self.model.body(int(self.model.geom_bodyid[g2])).name or ""
+            elif n2.startswith("block_") and not n1.startswith(("arm_", "block_")):
+                body = self.model.body(int(self.model.geom_bodyid[g1])).name or ""
+            else:
+                continue
+            if not body.startswith(("FL_", "FR_", "RL_", "RR_", "base_link")):
+                continue
+            pair = f"{body}->{n1 if n1.startswith('block_') else n2}"
+            hits.append(pair)
+            if pair not in self._robot_cargo_pairs_seen:
+                self._robot_cargo_pairs_seen.add(pair)
+                self.robot_cargo_contact_events += 1
+                self.mission.log(f"机身/足端接触箱体: {pair}", "warn")
+        self.robot_cargo_contacts = hits
+
     def _glim_guard(self) -> bool:
         """Reject a locally consistent but globally wrong pose.
 
@@ -530,7 +559,10 @@ class Simulator(threading.Thread):
             delta = float(np.linalg.norm(self.glim_pose[:2] - self.localizer.pose[:2]))
             yaw_delta = abs((self.glim_pose[2] - self.localizer.pose[2] + math.pi) % (2 * math.pi) - math.pi)
             self._glim_localizer_delta = delta
-            if delta > 1.0 or yaw_delta > 0.6:
+            # The 2-D localizer can alias while GLIM is still accurate.
+            # Only a gross disagreement (or a pose jump/out-of-field pose)
+            # should veto the primary 3D estimate.
+            if delta > 3.0 or yaw_delta > 1.2:
                 if self._glim_bad_since is None:
                     self._glim_bad_since = now
                 if now - self._glim_bad_since > 1.0:
@@ -625,6 +657,7 @@ class Simulator(threading.Thread):
             pre_step=self.cargo.sync_grasp_orientation,
             post_step=self._capture_slam_sensors,
         )
+        self._record_robot_cargo_contacts()
         for record in self.glim_bridge.drain_poses():
             if record.get("generation") != self.glim_generation:
                 continue
@@ -801,6 +834,8 @@ class Simulator(threading.Thread):
             "task": task,
             "stats": {
                 "distance": round(self.distance, 2),
+                "robot_cargo_contacts": self.robot_cargo_contacts,
+                "robot_cargo_contact_events": self.robot_cargo_contact_events,
                 "carried": self.cargo.carried_count,
                 "delivered": sum(1 for c in self.cargo.cargo if c.deposited_zone),
             },

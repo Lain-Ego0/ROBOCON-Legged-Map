@@ -424,7 +424,12 @@ class DeliverTask:
             # The box already in the target zone is the stack base; keep it
             # passable enough to reach the placement point, but protect every
             # other box with the robot's full footprint.
-            radius = 0.16 if math.hypot(p[0] - self.zone[0], p[1] - self.zone[1]) < 0.55 else 0.10 + ROBOT_RADIUS
+            if math.hypot(p[0] - self.zone[0], p[1] - self.zone[1]) < 0.55:
+                radius = 0.26
+            elif any(math.hypot(p[0] - hx, p[1] - hy) < 0.65 for hx, hy in HOME.values()):
+                radius = 0.10 + ROBOT_RADIUS + 0.08
+            else:
+                radius = 0.10 + ROBOT_RADIUS
             obstacles.append((p[0], p[1], radius))
         plan = self.m.grid.plan(
             self.m.pose[:2], self.t.approach, obstacles,
@@ -443,7 +448,12 @@ class DeliverTask:
             if o.side != 0:
                 continue
             p = self.m._pos(o)
-            radius = 0.16 if math.hypot(p[0] - self.zone[0], p[1] - self.zone[1]) < 0.55 else 0.10 + ROBOT_RADIUS
+            if math.hypot(p[0] - self.zone[0], p[1] - self.zone[1]) < 0.55:
+                radius = 0.26
+            elif any(math.hypot(p[0] - hx, p[1] - hy) < 0.65 for hx, hy in HOME.values()):
+                radius = 0.10 + ROBOT_RADIUS + 0.08
+            else:
+                radius = 0.10 + ROBOT_RADIUS
             obstacles.append((p[0], p[1], radius))
         plan = self.m.grid.plan(
             self.m.pose[:2], self.t.approach, obstacles,
