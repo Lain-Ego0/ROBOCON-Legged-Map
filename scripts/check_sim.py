@@ -29,6 +29,7 @@ from sim.config import (  # noqa: E402
     ARM_CUP_OFFSET, ARM_LINK_FORE, ARM_LINK_UPPER,
     ARM_RETRACT_LIFT, CARGO_HALF_SIZE, CARGO_MASS, POLICY,
 )
+from sim.perception import PerceptionWorld  # noqa: E402
 from sim.robot import SdogPolicy, quat_to_yaw  # noqa: E402
 
 CONTROL_DT = 0.02
@@ -182,6 +183,26 @@ def main() -> int:
     )
     cargo.reset()
 
+    # Depth-camera box world model: the controller must be able to recover box
+    # centres from sensor data, not from data.xpos.  Validate the detection
+    # against truth here; the mission itself uses the perceived positions.
+    root_adr = robot.qpos_adr
+    data.qpos[root_adr:root_adr + 3] = [7.6, 0.0, 0.32]
+    data.qpos[root_adr + 3:root_adr + 7] = [1, 0, 0, 0]
+    mujoco.mj_forward(model, data)
+    perception = PerceptionWorld(model, data, cargo)
+    detections = perception.update(np.array([7.6, 0.0, 0.32]), np.array([1.0, 0.0, 0.0, 0.0]), 0.0)
+    assert len(detections) >= 6, f"depth camera saw only {len(detections)} boxes"
+    assert {d.category for d in detections} == {"food", "tool", "instrument", "medicine"}
+    camera_boxes = len(detections)
+    for box in cargo.cargo:
+        error = float(np.linalg.norm(perception.position(box) - cargo.position(box)))
+        assert error < 0.08, f"perceived box #{box.index} is {error:.3f} m from truth"
+    # Restore the open-ground pose for the arm tests below.
+    data.qpos[root_adr:root_adr + 3] = [5.0, 0.0, 0.34]
+    data.qpos[root_adr + 3:root_adr + 7] = [1, 0, 0, 0]
+    mujoco.mj_forward(model, data)
+
     # Open flat ground for the two test boxes, one on each flank.
     pairs = ((2, 1), (5, -1))
     for idx, side in pairs:
@@ -291,7 +312,8 @@ def main() -> int:
 
     print(
         "scene OK: 8 cargo bodies @0.3 kg collide with robot/walls; "
-        "8 single-axis arm joints are actuator-driven; both arms settle on the "
+        "8 single-axis arm joints are actuator-driven; "
+        f"depth camera saw {camera_boxes} boxes; both arms settle on the "
         f"box top at steps {attach_step}; carry height {min(heights):.3f} m; "
         f"carried heading held; stowed cup {ready_cup_z:.3f} m above a "
         f"{stack_top:.3f} m stack; lateral reach {lateral:.3f} m"

@@ -123,7 +123,7 @@ class PickTask:
         # box itself is the goal; all other boxes are hard obstacles.
         cargo_radius = 0.10 + ROBOT_RADIUS
         return [
-            (self.m.cargo.position(o)[0], self.m.cargo.position(o)[1], cargo_radius)
+            (self.m._pos(o)[0], self.m._pos(o)[1], cargo_radius)
             for o in self.m.cargo.cargo
             if o.side == 0 and o.index != self.cargo.index
         ]
@@ -137,7 +137,7 @@ class PickTask:
         pick from the other side with the opposite arm without changing the
         box or the home layout.
         """
-        p = self.m.cargo.position(self.cargo)
+        p = self.m._pos(self.cargo)
         primary = 1 if p[1] > 0.0 else -1
         self.primary_side = primary
         # If one arm is already carrying a box, only the free arm may pick the
@@ -293,7 +293,8 @@ class PickTask:
             if (abs(err) < 0.10 and math.hypot(dx, dy) < 0.030) or self.phase_elapsed > 2.4:
                 self.t.state = "reach"
                 self.phase_elapsed = 0.0
-                self.box_center = self.m.cargo.position(self.cargo)
+                self.m.refresh_perception()
+                self.box_center = self.m._pos(self.cargo)
                 self.m.arms.pick(self.side, self.box_center)
                 self.t.note = "机械臂伸出 · 吸盘对位箱顶"
                 self.m.log(f"机械臂伸出 · 吸盘对位 #{self.cargo.index}", "info")
@@ -304,7 +305,8 @@ class PickTask:
                 self.t.state = "failed"
                 self.t.note = "目标机械臂已被占用"
                 return np.zeros(3, dtype=np.float32)
-            self.box_center = self.m.cargo.position(self.cargo)
+            if self.box_center is None:
+                self.box_center = self.m._pos(self.cargo)
             self.m.arms.pick(self.side, self.box_center)
             if self.m.arms.is_reached(self.side, ARM_REACH_TOLERANCE):
                 self.m.cargo.attach(self.cargo, self.side)
@@ -387,7 +389,7 @@ class DeliverTask:
         for o in self.m.cargo.cargo:
             if o.side != 0:
                 continue
-            p = self.m.cargo.position(o)
+            p = self.m._pos(o)
             # The box already in the target zone is the stack base; keep it
             # passable enough to reach the placement point, but protect every
             # other box with the robot's full footprint.
@@ -409,7 +411,7 @@ class DeliverTask:
         for o in self.m.cargo.cargo:
             if o.side != 0:
                 continue
-            p = self.m.cargo.position(o)
+            p = self.m._pos(o)
             radius = 0.16 if math.hypot(p[0] - self.zone[0], p[1] - self.zone[1]) < 0.55 else 0.10 + ROBOT_RADIUS
             obstacles.append((p[0], p[1], radius))
         plan = self.m.grid.plan(
@@ -429,7 +431,7 @@ class DeliverTask:
         for c in self.m.cargo.cargo:
             if c.side != 0 or c.category != self.category:
                 continue
-            p = self.m.cargo.position(c)
+            p = self.m._pos(c)
             if p[2] < 0.24 and math.hypot(p[0] - self.zone[0], p[1] - self.zone[1]) < 0.30:
                 candidates.append(p)
         if not candidates:
@@ -500,6 +502,7 @@ class DeliverTask:
             if (abs(err) < 0.10 and math.hypot(dx, dy) < 0.030) or self.phase_elapsed > 2.4:
                 self.t.state = "lower"
                 self.phase_elapsed = 0.0
+                self.m.refresh_perception()
                 self.target_level = max(self.placed, self.m.cargo.zone_level(self.category))
                 self.target_xy = self._stack_target_xy()
                 z = 0.101 + 0.20 * self.target_level
@@ -517,6 +520,11 @@ class DeliverTask:
                 cargo = self.m.cargo.release(self.category, self.side)
                 if cargo is not None:
                     self.placed += 1
+                    if self.m.perception is not None:
+                        self.m.perception.set_position(
+                            cargo,
+                            np.array([self.target_xy[0], self.target_xy[1], z], dtype=np.float64),
+                        )
                 self.m.arms.retract(self.side)
                 if cargo is not None:
                     self.m.log(
@@ -640,6 +648,8 @@ class MissionController:
         self._last_log = ""
         self._status_text = "待机"
         self.m_robot = None
+        self.arms = None
+        self.perception = None
 
     # ------------------------------------------------------------------ logs
     def log(self, text: str, kind: str = "info"):
@@ -678,6 +688,28 @@ class MissionController:
         self.task = None
         self.log("自动任务启动 · 决策树上线", "start")
 
+    # -------------------------------------------------------------- positions
+    def _pos(self, cargo) -> np.ndarray:
+        """Box centre used for control, never ``data.xpos`` for free boxes.
+
+        A held box is known from the arm/cup kinematics; a free or delivered
+        box comes from the depth-camera world model.  If the camera has not
+        seen a box yet, the confirmed layout position is used as a prior.
+        """
+        if cargo.side != 0 and self.arms is not None and self.m_robot is not None:
+            pos, _ = self.arms.carried_box_pose(cargo.side, self.m_robot.pose()[1])
+            return np.asarray(pos, dtype=np.float64)
+        if self.perception is not None:
+            return self.perception.position(cargo)
+        return np.asarray(cargo.initial, dtype=np.float64)
+
+    def refresh_perception(self) -> None:
+        """Take a fresh depth scan at the current arm/base pose."""
+        if self.perception is None or self.m_robot is None:
+            return
+        pos, quat, _ = self.m_robot.pose()
+        self.perception.update(pos, quat, float(self.m_robot.data.time))
+
     # -------------------------------------------------------------- decisions
     def _zone_capacity(self, category: str) -> int:
         zx, zy = HOME[category]
@@ -685,7 +717,7 @@ class MissionController:
         for c in self.cargo.cargo:
             if c.category != category or c.side != 0:
                 continue
-            p = self.cargo.position(c)
+            p = self._pos(c)
             if math.hypot(p[0] - zx, p[1] - zy) < 0.28 and p[2] < 0.5:
                 n += 1
         n += len([c for c in self.cargo.cargo if c.side != 0 and c.category == category])
@@ -706,7 +738,7 @@ class MissionController:
         return best
 
     def _dist_to(self, c):
-        p = self.cargo.position(c)
+        p = self._pos(c)
         return math.hypot(p[0] - self.pose[0], p[1] - self.pose[1])
 
     def _pair_candidates(self, category: str):
@@ -717,14 +749,14 @@ class MissionController:
         the carried box blocks the free arm and the cup.  Do not enter that
         loop; deliver the first box instead.
         """
-        carried_positions = [self.cargo.position(c) for c in self.cargo.carried]
+        carried_positions = [self._pos(c) for c in self.cargo.carried]
         out = []
         for c in self.cargo.cargo:
             if c.side != 0 or c.category != category or c.deposited_zone:
                 continue
             if c.index in self.unreachable:
                 continue
-            p = self.cargo.position(c)
+            p = self._pos(c)
             if any(math.hypot(p[0] - q[0], p[1] - q[1]) < 0.55 for q in carried_positions):
                 continue
             out.append(c)

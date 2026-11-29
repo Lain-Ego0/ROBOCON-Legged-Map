@@ -37,6 +37,10 @@ from .glim_bridge import GLIMBridge
 from .localization import GLIMLocalizer, LidarScanner, LidarScanner3D
 from .minimap import render as render_map
 from .mission import MissionController, RuleScoring
+from .perception import (
+    CAMERA_FOV_X, CAMERA_FOV_Y, CAMERA_HEIGHT, CAMERA_OFFSET, CAMERA_WIDTH,
+    PERCEPTION_HZ, PerceptionWorld,
+)
 from .planning import OccupancyGrid, PathFollower
 from .robot import SdogPolicy, quat_to_yaw
 
@@ -237,8 +241,11 @@ class Simulator(threading.Thread):
         self.lidar3d = LidarScanner3D(model, self.data)
         self.imu_accel_adr, self.imu_gyro_adr = self._sensor_addresses(model)
         self.scoring = RuleScoring()
+        self.perception = PerceptionWorld(model, self.data, self.cargo)
+        self.perception_clock = 0.0
         self.mission = MissionController(self.cargo, self.grid, self.scoring, START_LOGISTICS[:2])
         self.mission.arms = self.arms
+        self.mission.perception = self.perception
         self.localizer = GLIMLocalizer(START_LOGISTICS[:2], 0.0)
         self._prepare_scene_binary()
         root = pathlib.Path(__file__).resolve().parents[1]
@@ -314,6 +321,14 @@ class Simulator(threading.Thread):
             "nq": int(self.model.nq),
             "nmocap": int(self.model.nmocap),
             "cargo": {"mass_kg": CARGO_MASS, "size_m": 2 * CARGO_HALF_SIZE, "rule": "2027 V2.0 §3.2"},
+            "perception": {
+                "sensor": "depth-raycast",
+                "hz": PERCEPTION_HZ,
+                "mount_m": list(CAMERA_OFFSET),
+                "fov_deg": [round(math.degrees(CAMERA_FOV_X), 1), round(math.degrees(CAMERA_FOV_Y), 1)],
+                "resolution": [CAMERA_WIDTH, CAMERA_HEIGHT],
+                "control_source": "box world model; data.xpos is never used for arm targeting",
+            },
             "arms": {
                 "count": 2,
                 "joints_per_arm": 4,
@@ -333,11 +348,14 @@ class Simulator(threading.Thread):
         for _ in range(30):
             mujoco.mj_step(self.model, self.data)
         self.cargo.reset()
+        self.perception.reset()
+        self.perception_clock = 0.0
         pos, quat, _ = self.robot.pose()
         self.arms.reset(pos, quat)
         self.localizer.reset(spawn[:2], 0.0)
         self.mission.reset(spawn[:2])
         self.mission.arms = self.arms
+        self.mission.perception = self.perception
         self.scoring.reset()
         self.started = False
         self.distance = 0.0
@@ -428,6 +446,8 @@ class Simulator(threading.Thread):
                         layout = self.state.layout_requested
                         self.state.layout_requested = None
                     self.cargo.set_layout(layout)
+                    self.perception.reset()
+                    self.perception_clock = 0.0
                     self.state.config = self._config()
                     self.state.map_png = render_map(self.model, self.data)
                     with self.state.lock:
@@ -473,6 +493,14 @@ class Simulator(threading.Thread):
 
     def _tick(self, dt):
         st = self.state
+        # Depth-camera box world model.  This runs before the mission task
+        # selects/approaches a box, so control uses perceived centres rather
+        # than the simulator's body pose.
+        base_pos, base_quat, _ = self.robot.pose()
+        self.perception_clock += dt
+        if self.perception_clock >= 1.0 / PERCEPTION_HZ - 1e-9:
+            self.perception.update(base_pos, base_quat, float(self.data.time))
+            self.perception_clock = 0.0
         # A native GLIM restart gets a new generation.  Drop the stale pose and
         # re-anchor the next estimate to the 2-D localizer instead of jumping
         # the robot back to the spawn point.
@@ -709,6 +737,11 @@ class Simulator(threading.Thread):
                 "delivered": sum(1 for c in self.cargo.cargo if c.deposited_zone),
             },
             "camera": {"mode": st.camera_mode},
+            "perception": {
+                "hz": PERCEPTION_HZ,
+                "age": None if self.perception.last_scan_time < 0 else round(max(0.0, float(self.data.time) - self.perception.last_scan_time), 3),
+                "detections": self.perception.snapshot(),
+            },
             "config": {"mission_seconds": MISSION_SECONDS},
         }
         with st.lock:

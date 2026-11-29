@@ -209,7 +209,17 @@ def build() -> pathlib.Path:
     base_close = robot_world.rfind('</body>')
     if base_close < 0:  # pragma: no cover - defensive
         raise RuntimeError("robot worldbody has no base_link closing tag")
-    robot_with_arms = robot_world[:base_close] + '\n' + arms + '\n  ' + robot_world[base_close:]
+    # Visual depth-camera pod.  It is non-colliding and lives inside
+    # base_link so the browser's dynamic-body path follows the robot.
+    camera_pod = (
+        '    <geom name="perception_camera_geom" type="box" '
+        'size="0.030 0.050 0.022" pos="0.10 0 0.38" '
+        'rgba="0.06 0.07 0.09 1" contype="0" conaffinity="0"/>'
+    )
+    robot_with_arms = (
+        robot_world[:base_close] + '\n' + arms + '\n' + camera_pod + '\n  '
+        + robot_world[base_close:]
+    )
     field = field.replace(
         '</worldbody>',
         robot_with_arms + '\n' + '\n'.join(blocks) + '\n  </worldbody>', 1)

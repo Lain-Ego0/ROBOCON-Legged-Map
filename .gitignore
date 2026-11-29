@@ -13,3 +13,6 @@ __pycache__/
 
 # MuJoCo runtime warning log.
 MUJOCO_LOG.TXT
+
+# Local editor settings (absolute CMake/build paths).
+.vscode/
