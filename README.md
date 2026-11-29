@@ -88,7 +88,10 @@ only the policy, spawn, control stack and panels change.
 ![Obstacle mode](docs/media/obstacle.png)
 
 Obstacle mode shares the world but not the control stack: the arms stay stowed, cargo is
-untouched, and the mission decision tree/perception do not run. The tactical map follows
+untouched, and the mission decision tree/perception do not run. The venue XML carries the
+competition's spectator boards and load-bearing pillars outside the course; they give the
+LiDAR the vertical structure the flat course lacked (0.7–3.6% → 13–22% of points), which is
+what keeps GICP's horizontal translation observable. The tactical map follows
 the mode; in obstacle mode press **绘制轨迹** to open a large drawing canvas (click to add
 waypoints, apply / undo / clear), then press **开始跟踪**. A three-step guide appears the
 first time and can be skipped. The elevation map and the route tracker are described in

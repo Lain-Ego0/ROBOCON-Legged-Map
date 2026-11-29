@@ -1371,5 +1371,43 @@
     <geom name="wood_0920_0823" type="box" pos="-5.7550 1.2976 0.0614" size="0.0300 0.0300 0.0614" rgba="0.5 0.4 0.3 1"/>
     <geom name="wood_0920_0884" type="box" pos="-5.7550 1.3585 0.0681" size="0.0300 0.0300 0.0681" rgba="0.5 0.4 0.3 1"/>
     <geom name="wood_0920_0945" type="box" pos="-5.7550 1.4195 0.0671" size="0.0300 0.0300 0.0671" rgba="0.5 0.4 0.3 1"/>
+<!-- ================= 场地外围：观众挡板 + 称重柱 ================= -->
+    <!-- 1.1 m 高的观众隔离挡板紧贴场地边界外侧；称重柱在挡板之外。
+         两者都是竖直结构，给激光/视觉定位提供水平约束。 -->
+    <geom name="venue_board_north" type="box" size="10.70 0.030 0.55" pos="3.50 3.13 0.550"
+          rgba="0.14 0.18 0.24 1" friction="0.8 0.005 0.0001" contype="1" conaffinity="1"/>
+    <geom name="venue_board_south" type="box" size="10.70 0.030 0.55" pos="3.50 -3.13 0.550"
+          rgba="0.14 0.18 0.24 1" friction="0.8 0.005 0.0001" contype="1" conaffinity="1"/>
+    <geom name="venue_board_west" type="box" size="0.030 3.20 0.55" pos="-7.13 0.00 0.550"
+          rgba="0.14 0.18 0.24 1" friction="0.8 0.005 0.0001" contype="1" conaffinity="1"/>
+    <geom name="venue_board_east" type="box" size="0.030 3.20 0.55" pos="14.13 0.00 0.550"
+          rgba="0.14 0.18 0.24 1" friction="0.8 0.005 0.0001" contype="1" conaffinity="1"/>
+
+    <geom name="venue_pillar_n0" type="cylinder" size="0.22 1.60" pos="-6.00 3.85 1.60"
+          rgba="0.62 0.62 0.60 1" friction="0.8 0.005 0.0001" contype="1" conaffinity="1"/>
+    <geom name="venue_pillar_n1" type="cylinder" size="0.22 1.60" pos="-2.00 3.85 1.60"
+          rgba="0.62 0.62 0.60 1" friction="0.8 0.005 0.0001" contype="1" conaffinity="1"/>
+    <geom name="venue_pillar_n2" type="cylinder" size="0.22 1.60" pos="2.00 3.85 1.60"
+          rgba="0.62 0.62 0.60 1" friction="0.8 0.005 0.0001" contype="1" conaffinity="1"/>
+    <geom name="venue_pillar_n3" type="cylinder" size="0.22 1.60" pos="6.00 3.85 1.60"
+          rgba="0.62 0.62 0.60 1" friction="0.8 0.005 0.0001" contype="1" conaffinity="1"/>
+    <geom name="venue_pillar_n4" type="cylinder" size="0.22 1.60" pos="10.00 3.85 1.60"
+          rgba="0.62 0.62 0.60 1" friction="0.8 0.005 0.0001" contype="1" conaffinity="1"/>
+    <geom name="venue_pillar_n5" type="cylinder" size="0.22 1.60" pos="13.20 3.85 1.60"
+          rgba="0.62 0.62 0.60 1" friction="0.8 0.005 0.0001" contype="1" conaffinity="1"/>
+    <geom name="venue_pillar_s0" type="cylinder" size="0.22 1.60" pos="-6.00 -3.85 1.60"
+          rgba="0.62 0.62 0.60 1" friction="0.8 0.005 0.0001" contype="1" conaffinity="1"/>
+    <geom name="venue_pillar_s1" type="cylinder" size="0.22 1.60" pos="-2.00 -3.85 1.60"
+          rgba="0.62 0.62 0.60 1" friction="0.8 0.005 0.0001" contype="1" conaffinity="1"/>
+    <geom name="venue_pillar_s2" type="cylinder" size="0.22 1.60" pos="2.00 -3.85 1.60"
+          rgba="0.62 0.62 0.60 1" friction="0.8 0.005 0.0001" contype="1" conaffinity="1"/>
+    <geom name="venue_pillar_s3" type="cylinder" size="0.22 1.60" pos="6.00 -3.85 1.60"
+          rgba="0.62 0.62 0.60 1" friction="0.8 0.005 0.0001" contype="1" conaffinity="1"/>
+    <geom name="venue_pillar_s4" type="cylinder" size="0.22 1.60" pos="10.00 -3.85 1.60"
+          rgba="0.62 0.62 0.60 1" friction="0.8 0.005 0.0001" contype="1" conaffinity="1"/>
+    <geom name="venue_pillar_s5" type="cylinder" size="0.22 1.60" pos="13.20 -3.85 1.60"
+          rgba="0.62 0.62 0.60 1" friction="0.8 0.005 0.0001" contype="1" conaffinity="1"/>
+
 </worldbody>
+
 </mujoco>
