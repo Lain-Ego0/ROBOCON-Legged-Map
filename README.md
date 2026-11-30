@@ -174,6 +174,8 @@ wrong interpreter.
 | `./scripts/with_project_env.sh <cmd>` | run any command inside the project environment |
 | `./scripts/with_project_env.sh python scripts/check_sim.py` | scene / arm / grasp acceptance checks |
 | `./scripts/with_project_env.sh python scripts/record_mission.py --out build/recordings/mission.mp4` | render an offscreen 1080p mission video |
+| `./scripts/with_project_env.sh python scripts/capture_task_race.py` | capture one full autonomous run into a replay archive (50 Hz states + stage/score timeline) |
+| `MUJOCO_GL=egl ./scripts/with_project_env.sh python scripts/render_task_race.py --out build/video/task_race_1080p60.mp4` | render that replay as a 1080p60 video with a stage-tracking camera and captions |
 | `./scripts/vendor_web_assets.sh` | fetch Three.js + MuJoCo WASM into `sim/web/vendor/` |
 | `./scripts/cleanup_envs.sh [--apply]` | list (or delete) legacy env/build trees |
 | `./slam3d/build_glim.sh` | rebuild just the CPU GLIM bridge |

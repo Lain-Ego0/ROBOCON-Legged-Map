@@ -158,6 +158,8 @@ Python 进程以 50 Hz 负责物理、策略推理、感知与规划；浏览器
 | `./scripts/with_project_env.sh <cmd>` | 在项目环境内执行任意命令 |
 | `./scripts/with_project_env.sh python scripts/check_sim.py` | 场景 / 机械臂 / 抓取验收检查 |
 | `./scripts/with_project_env.sh python scripts/record_mission.py --out build/recordings/mission.mp4` | 离屏渲染 1080p 任务录像 |
+| `./scripts/with_project_env.sh python scripts/capture_task_race.py` | 采集一局自动任务为回放档案（50 Hz 状态 + 阶段/比分时间线） |
+| `MUJOCO_GL=egl ./scripts/with_project_env.sh python scripts/render_task_race.py --out build/video/task_race_1080p60.mp4` | 把回放渲染成 1080p60 成片（跟随阶段的运镜与字幕） |
 | `./scripts/vendor_web_assets.sh` | 拉取 Three.js 与 MuJoCo WASM 到 `sim/web/vendor/` |
 | `./scripts/cleanup_envs.sh [--apply]` | 列出（或删除）遗留环境与构建目录 |
 | `./slam3d/build_glim.sh` | 单独重建 CPU 版 GLIM 桥接程序 |
